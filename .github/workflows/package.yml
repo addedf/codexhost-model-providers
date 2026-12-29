@@ -1,0 +1,57 @@
+name: Package
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+    inputs:
+      draft:
+        description: Create an unpublished GitHub Release draft from main
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - run: npm ci --ignore-scripts
+      - run: npm test
+      - run: cd dist && shasum -a 256 -c model-providers.zip.sha256
+      - uses: actions/upload-artifact@v4
+        with:
+          name: assets
+          path: dist/*
+          if-no-files-found: error
+          retention-days: 7
+  draft:
+    needs: check
+    if: github.event_name == 'workflow_dispatch' && inputs.draft && github.ref == 'refs/heads/main'
+    permissions:
+      contents: write
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: assets
+          path: dist
+      - name: Prepare a draft for review
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          cd dist
+          sha256sum -c model-providers.zip.sha256
+          version=$(unzip -p model-providers.zip manifest.json | jq -er '.version')
+          [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          gh release create "v$version" -R "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" \
+            --draft --title "Model Providers $version" \
+            --notes "Download model-providers.zip and import it in CodexHost Desktop." \
+            model-providers.zip model-providers.zip.sha256 icon.png

@@ -1,0 +1,6 @@
+{
+  "openai": {
+    "label": "ChatGPT",
+    "prefix": "codex"
+  }
+}

@@ -1,0 +1,31 @@
+[data-provider-picker] {
+  padding: 2px 0 5px;
+  border-bottom: 1px solid color-mix(in srgb, currentColor 12%, transparent);
+  color: inherit;
+  font: inherit;
+  flex: 0 0 auto;
+}
+[data-provider-picker] .mp-line { display:flex; align-items:center; min-width:0; gap:3px }
+[data-provider-picker] button {
+  font:inherit; color:inherit; text-align:left;
+  border:0; background:transparent; border-radius:8px;
+  padding:6px 8px; min-height:28px; cursor:pointer;
+  white-space:nowrap; text-overflow:ellipsis; overflow:hidden;
+}
+[data-provider-picker] [role=menuitemradio] {display:flex;align-items:center;flex:1;min-width:0}
+[data-provider-picker] [role=menuitemradio] span { overflow:hidden;text-overflow:ellipsis;white-space:pre }
+[data-provider-picker] [role=menuitemradio] span:last-child { flex:none;max-width:49%;opacity:.8 }
+[data-provider-picker] [aria-checked=true]::before { content:"✓ "; }
+[data-provider-picker] .mp-level { font-size: .87em; opacity:.7; }
+[data-provider-picker] .mp-levels { display:flex; flex-wrap:wrap; padding:2px 4px 6px; gap:2px; }
+[data-provider-picker] .mp-levels[hidden] { display:none }
+[data-provider-picker] button:is(:hover,:focus-visible,[aria-pressed=true]) {
+  outline:none; background:color-mix(in srgb, currentColor 10%, transparent);
+}
+[data-provider-picker] button:disabled { opacity:.55; cursor:default }
+[data-provider-notice] {
+  position:fixed; left:50%; bottom:95px; transform:translateX(-50%); color:light-dark(#202020,#fafafa);
+  background:light-dark(white,#292929); box-shadow:0 5px 24px #0003;
+  border:1px solid #8885; padding:10px 16px; border-radius:14px; font:13px/1.5 system-ui;
+  z-index:2147483646; max-width:min(82vw,520px); pointer-events:none;
+}
