@@ -8,7 +8,11 @@ export async function catalog(ask, rules, primary, dir = directory(spec)) {
   const result = await ask('modelProvider/list', {});
   const source = primary ?? result?.defaultProviderId;
   const enabled = dir.entries(result, rules);
-  const providers = enabled.map(({ id, label, address, base }) => ({ id, label, address, base }));
+  // Preserve the account endpoint for a later summary request, even though
+  // the built-in account does not display its base URL on menu rows.
+  const providers = enabled.map(({ id, label, address, base }) => ({
+    id, label, address, base: id === 'openai' ? (result.data.find(p => p?.id === id)?.baseUrl ?? '') : base,
+  }));
   const account = [];
   if (enabled.some(p => p.id === 'openai')) {
     let cursor;

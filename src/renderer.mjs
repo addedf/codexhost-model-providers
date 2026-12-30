@@ -188,7 +188,7 @@ export function installMenu(api) {
     if (record !== item || !activeList(item.list) || !current(ctx)) return;
     item.source = providers.find(p=>p.id===sourceId) || {id:sourceId,label:sourceId};
     // Keep stock account rows untouched on a fresh draft. When switching back
-    // from a gateway, the account choices need the same explicit fork flow.
+    // from a gateway, the account choices need the same explicit confirmation.
     const accountRule=rules.some(r=>r.id==='openai' && r.visible && r.selected?.length);
     render(item,rows.filter(row=>row.provider !== 'openai' || accountRule ||
       (sourceId && sourceId!=='openai')),thread);

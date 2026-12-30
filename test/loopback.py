@@ -20,6 +20,9 @@ from pathlib import Path
 
 CLI = Path("/Applications/ChatGPT.app/Contents/Resources/codex-cli/bin/codex")
 SANDBOX = Path("/usr/bin/sandbox-exec")
+SOURCE_TEXT = "Synthetic source message"
+HANDOFF = "Reviewed synthetic summary"
+FOLLOWUP = "Synthetic follow-up message"
 
 
 def check(condition, message):
@@ -42,8 +45,11 @@ class Gateway(BaseHTTPRequestHandler):
         model = body.get("model")
         effort = (body.get("reasoning") or {}).get("effort")
         authorized = self.headers.get("Authorization") == "Bearer " + self.server.key
-        # Keep only the routing facts, never the request body or header values.
-        self.server.events.put((self.server.provider, self.path, authorized, model, effort))
+        # Keep only routing facts and fixture marker counts, never bodies or keys.
+        history = json.dumps(body.get("input", []))
+        markers = tuple(history.count(text) for text in (SOURCE_TEXT, HANDOFF, FOLLOWUP))
+        self.server.events.put((self.server.provider, self.path, authorized, model, effort, markers,
+                                bool(body.get("previous_response_id") or body.get("conversation"))))
         self.send_response(200)
         self.send_header("Content-Type", "text/event-stream")
         self.end_headers()
@@ -98,7 +104,7 @@ class Rpc:
             self.completed[result["turn"]["id"]] = result
         return event
 
-    def call(self, method, params):
+    def call(self, method, params, *, expected_error=None):
         self.serial += 1
         request = {"method": method, "params": params}
         if method != "initialized":
@@ -109,13 +115,17 @@ class Rpc:
         while "id" in request:
             message = self.receive(deadline)
             if message.get("id") == self.serial and "method" not in message:
+                if expected_error is not None:
+                    check(message.get("error", {}).get("code") == expected_error,
+                          f"{method} should fail with {expected_error}")
+                    return
                 check("result" in message, f"{method} failed ({message.get('error', {}).get('code')})")
                 return message["result"]
 
-    def turn(self, thread_id):
+    def turn(self, thread_id, text=SOURCE_TEXT):
         # Deliberately omit model, provider and effort to verify the CLI's binding.
         result = self.call("turn/start", {"threadId": thread_id,
-                           "input": [{"type": "text", "text": "Synthetic loopback test"}]})
+                           "input": [{"type": "text", "text": text}]})
         turn_id = result["turn"]["id"]
         deadline = time.monotonic() + 15
         while turn_id not in self.completed:
@@ -154,7 +164,8 @@ def verify(args, project, env, events):
     def check_turn(rpc, expected_model, expected_effort):
         rpc.turn(thread_id)
         expected = (provider, "/v1/responses", True, expected_model, expected_effort)
-        check(events.get_nowait() == expected, "Wrong endpoint, authorization, model or effort")
+        event = events.get_nowait()
+        check(event[:5] == expected and event[5][0] >= 1, "Wrong endpoint, authorization, model or effort")
         check(events.empty(), "More than one POST for a single turn")
         print(f"PASS one authenticated Responses POST to {provider}, {expected_model}, {expected_effort}")
 
@@ -205,31 +216,75 @@ def verify(args, project, env, events):
               "Thread did not reflect the updated selection")
         check_turn(rpc, "fixture-updated", "low")
         check(rpc.call("modelProvider/list", {})["defaultProviderId"] == "alpha", "Changed the default")
-        fork = rpc.call("thread/fork", {
-            "threadId": thread_id, "modelProvider": "alpha", "model": "fixture-fork",
-            "excludeTurns": True, "ephemeral": False, "deferGoalContinuation": True,
-            "config": {"model_provider": "alpha", "model": "fixture-fork",
-                       "review_model": "fixture-fork", "model_reasoning_effort": "medium"},
+
+        def source_turns():
+            return rpc.call("thread/turns/list", {
+                "threadId": thread_id, "itemsView": "summary", "deferImages": True,
+                "limit": 3, "sortDirection": "desc",
+            })["data"]
+
+        turns = source_turns()
+        check(len(turns) == 2 and SOURCE_TEXT in json.dumps(turns), "Source text not available")
+        check(events.empty(), "Preview triggered inference")
+        latest = turns[0]["id"]
+        sample = rpc.call("thread/sample", {
+            "threadId": thread_id, "expectedTurnId": latest, "disableMcp": True,
+            "stream": False, "prompt": "Summarize this test conversation",
         })
-        child = fork["thread"]["id"]
-        check(child != thread_id and fork["thread"]["forkedFromId"] == thread_id, "Invalid ancestry")
-        check(fork["modelProvider"] == "alpha" and fork["model"] == "fixture-fork", "Fork route mismatch")
-        def verify_branch():
-            branch = rpc.call("thread/read", {"threadId": child, "includeTurns": True})["thread"]
-            check(branch["modelProvider"] == "alpha" and branch["model"] == "fixture-fork" and
-                  branch["reasoningEffort"] == "medium", "Wrong fork settings")
-            check(len(branch["turns"]) == 2, "History not copied")
-            parent = rpc.call("thread/read", {"threadId": thread_id, "includeTurns": False})["thread"]
-            check(parent["modelProvider"] == "beta" and parent["model"] == "fixture-updated", "Parent changed")
-            check(events.empty(), "Unexpected inference on fork")
-        verify_branch()
+        check(sample["sourceTurnId"] == latest and sample["text"] == "OK", "Wrong sample")
+        event = events.get_nowait()
+        check(event[:4] == ("beta", "/v1/responses", True, "fixture-updated") and events.empty(),
+              "Summary request left the source provider or used the wrong model")
+        check(source_turns() == turns, "Sampling modified source history")
+        print("PASS preview made no request and optional summarization used the source model only")
+
+        def independent_chat():
+            created = rpc.call("thread/start", {
+                "modelProvider": "alpha", "model": "fixture-target", "cwd": str(project),
+                "ephemeral": False, "allowProviderModelFallback": False, "historyMode": "paginated",
+                "config": {"model_provider": "alpha", "model": "fixture-target",
+                           "review_model": "fixture-target", "model_reasoning_effort": "medium"},
+            })
+            target_id = created["thread"]["id"]
+            check(target_id != thread_id, "Reused the source thread")
+            rpc.call("thread/name/set", {"threadId": target_id, "name": "Independent chat"})
+            rpc.call("thread/settings/update", {"threadId": target_id, "model": "fixture-target",
+                                                "effort": "medium"})
+            target = rpc.call("thread/read", {"threadId": target_id, "includeTurns": False})["thread"]
+            check(target["id"] == target_id and target["cwd"] == str(project) and
+                  target["modelProvider"] == "alpha" and target["model"] == "fixture-target" and
+                  target["reasoningEffort"] == "medium", "Wrong target settings")
+            check(not any(target.get(k) for k in ("forkedFromId", "parentThreadId", "attachedToThreadId")),
+                  "Linked chats")
+            rpc.call("thread/inject_items", {"threadId": target_id, "items": [
+                {"type": "message", "role": "user", "content": [{"type": "input_text", "text": HANDOFF}]},
+            ]})
+            check(events.empty(), "Unexpected inference while creating the new chat")
+            return target_id
+
+        # All IDs come from this process's isolated, disposable test home.
+        temporary = independent_chat()
+        rpc.call("thread/delete", {"threadId": temporary})
+        check(source_turns() == turns, "Deleting the new chat affected the original")
+        target_id = independent_chat()
+        rpc.call("thread/delete", {"threadId": thread_id})
+        check(events.empty(), "Unexpected inference during deletion")
     with app_server(args, project, env) as rpc:
-        rpc.call("thread/resume", {"threadId": child, "excludeTurns": True})
-        verify_branch()
-        rpc.turn(child)
-        check(events.get_nowait() == ("alpha", "/v1/responses", True, "fixture-fork", "medium"),
-              "Fork used a different endpoint, key, model or effort")
-        print("PASS history copied with no inference; only the next explicit turn went to alpha after restart")
+        # Even a valid unsent chat can be absent from the list. Verify deletion by ID.
+        for removed in (thread_id, temporary):
+            rpc.call("thread/read", {"threadId": removed, "includeTurns": True}, expected_error=-32600)
+        resumed = rpc.call("thread/resume", {"threadId": target_id, "excludeTurns": True})
+        check(resumed["thread"]["id"] == target_id and resumed["modelProvider"] == "alpha" and
+              resumed["model"] == "fixture-target" and resumed["reasoningEffort"] == "medium",
+              "New chat lost its settings after deleting the original")
+        check(events.empty(), "Unexpected inference before explicit follow-up")
+        rpc.turn(target_id, FOLLOWUP)
+        check(events.get_nowait() == ("alpha", "/v1/responses", True, "fixture-target", "medium", (0, 1, 1), False),
+              "Expected the selected route with one summary, the follow-up and no source messages")
+        history = rpc.call("thread/turns/list", {"threadId": target_id, "itemsView": "full"})["data"]
+        check(len(history) == 1 and FOLLOWUP in json.dumps(history) and HANDOFF not in json.dumps(history),
+              "Only the follow-up should appear in visible history")
+        print("PASS independent deletion both ways and a single summary on the first target turn after restart")
     check(events.empty(), "Unexpected extra inference requests")
 
 

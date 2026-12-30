@@ -2,7 +2,7 @@
 
 给 CodexHost 桌面端的模型列表增加带供应商名称的选项。同一个模型可以同时出现在多个网关下，例如 `model-pro · Studio` 和 `model-pro · Lab`。选择某个模型只影响对应的聊天，保留 Codex 的全局默认供应商。
 
-**[下载 2.0 测试版 ZIP](https://github.com/addedf/codexhost-model-providers/releases/download/v2.0.0-rc.1/model-providers.zip)** · [版本与校验文件](https://github.com/addedf/codexhost-model-providers/releases) · [English](#english)
+**[下载 2.0.1 正式版 ZIP](https://github.com/addedf/codexhost-model-providers/releases/download/v2.0.1/model-providers.zip)** · [版本与校验文件](https://github.com/addedf/codexhost-model-providers/releases/tag/v2.0.1) · [从预览版升级](#从预览版升级) · [English](#english)
 
 ## 安装和使用
 
@@ -12,9 +12,21 @@
 2. 打开 **设置 → 插件页面 → 模型供应商 → 添加供应商**。输入名称、HTTPS 基础地址和自己的 API 密钥。基础地址通常以 `/v1` 结尾，具体以网关为准。
 3. 点击 **获取模型**，勾选所需模型。也可以手动添加模型 ID。按需设置各模型的思考强度，打开「在模型列表中显示」并保存。
 4. 回到本机空白聊天，先选择项目，再展开模型菜单里的完整模型列表。点击带有供应商名称的那一行，等新聊天打开后再输入消息。只打开供应商的显示开关会增加选项，默认账号保持不变。
-5. 在已有聊天中，同一家供应商可以直接换模型。跨供应商时先核对目标地址，确认后创建分支并保留原聊天。插件不会自动提交提示词。下一次发送可能会把历史消息、工具输出和文件内容一并交给目标供应商。
+5. 在已有聊天中，同一家供应商可以直接换模型。跨供应商时，每次都会先显示当前供应商、目标模型和适用的网关地址。确认后会在同一项目中打开**独立的新聊天**。两条聊天可以分别删除。
 
 ![模型管理面板和思考强度选项，使用虚构数据](docs/settings.png)
+
+## 从预览版升级
+
+GitHub 预览版 `v2.0.0-rc.1` 在插件中心显示为 `2.0.0`。升级后请核对版本为 `2.0.1`。新版跨供应商续聊会创建独立聊天，旧分支的历史和删除顺序保持不变。
+
+优先使用插件中心的「更新」。在 CodexHost 0.66.0 手动重复导入同名 ZIP 可能提示安装状态已变化。如果没有更新入口，请等任务结束，普通卸载旧插件并保留数据，再导入新版 ZIP。隔离实测中供应商、密钥、模型选择和思考档位均保留。重新导入会自动启用插件，原先停用的用户可再次停用。
+
+## 跨供应商续聊
+
+1. 检查「上下文摘要」。插件在本机摘取最初的需求、最近几轮要求和最近一次回复，不复制完整记录、工具输出或图片。摘要可能包含对话中提到的敏感信息，请先删改。清空摘要即可创建空白聊天。
+2. 如需重新总结，可点击「用原模型总结」。这会把原聊天上下文交给**原供应商**处理，可能计费。生成的摘要会替换编辑框内容，请再次核对。仅预览本地摘要不会调用模型。
+3. 点击「创建并打开」。插件只带入你确认的摘要，等你在新聊天中发送消息后，目标模型才会收到摘要和新消息。首次发送前，侧栏可能暂时看不到新聊天。删除原聊天不会一并删除已带入的摘要。
 
 ## 兼容性与数据
 
@@ -31,8 +43,12 @@ This desktop extension adds provider-labelled choices to the existing model menu
 
 1. Download **model-providers.zip** from [Releases](https://github.com/addedf/codexhost-model-providers/releases). Import the ZIP in CodexHost Settings → Plugins, then enable it. No extra Python installation, proxy or adapter is required.
 2. Open Model Providers, add a trusted HTTPS Responses API endpoint and your own key, fetch or enter model IDs, select models and save.
-3. Choose a local project in an empty chat. Open the full model list and click the row labelled with the provider. Wait for the chat to open before typing. Switching providers in an existing chat requires confirmation. The next message can send previous context, files and tool results to the new provider.
+3. Choose a local project in an empty chat. Open the full model list and click the row labelled with the provider. Wait for the chat to open before typing.
 4. Keys are stored in user-only plaintext files under `~/.codex/model-provider-keys/`. Codex reads them with the system command `/bin/cat`. Uninstalling leaves the keys and provider configuration on disk. Desktop markup and host APIs can change across versions.
+
+**Switching providers.** Review the provider, model, gateway and editable local summary each time. Remove sensitive details or clear the summary to start fresh. The optional “用原模型总结” button sends the original context to the original provider for a summary and may incur charges. Confirm to open an independent chat in the same project. The target model receives the approved summary when you send your first message. Either chat can be deleted separately. Existing branches remain unchanged.
+
+**Upgrading from the preview.** The preview appears as 2.0.0. Use Update if available. If CodexHost 0.66.0 rejects a duplicate import, wait for tasks to finish, uninstall the old plugin without deleting its data and import the 2.0.1 ZIP. Reimporting enables the plugin.
 
 ## 开发与验证
 
@@ -55,7 +71,7 @@ python3 -I -B test/loopback.py
 ```
 
 - 宿主测试在临时用户目录内导入发行 ZIP 并禁用 Python。HTTPS 测试单独验证原版工作进程拒绝未知证书，以及解包的后端使用一次性测试证书获取目录。测试不会向系统安装证书。
-- Chromium 测试使用原版扩展加载器、设置页和模拟的聊天编辑器。菜单点击连接隔离的真实 Host 和 CLI，导航由测试替身记录。示例截图取自模拟数据的设置页。
-- Python 只用于测试，提供两个临时本地网关，校验真实 CLI 的请求目的地、认证、思考强度、重启恢复和分支。测试没有接入付费网关。正式发布前仍需在实际桌面窗口完成手动验收。
+- Chromium 测试使用原版扩展加载器、设置页和模拟的聊天编辑器。空白聊天的菜单点击连接隔离的真实 Host 和 CLI，跨供应商弹窗使用模拟聊天，导航由测试替身记录。示例截图取自模拟数据的设置页。
+- Python 只用于测试，提供两个临时本地网关，校验真实 CLI 的请求目的地、认证、思考强度、重启恢复、原模型总结和两条聊天的独立删除。测试检查首次发送时带入一份摘要且未复制原消息。自动化测试没有覆盖日常桌面窗口和真实付费网关。首次使用建议用不含隐私的消息确认网关收到的模型和摘要。
 
 GitHub Actions 在提交时构建并测试，可在主分支手动生成未发布的 Release 草稿。正式版本需核对安装包、图标和 SHA-256，再按 [CodexHost 市场投稿说明](https://github.com/BytePioneer-AI/codexhost-extensions-registry#投稿上架) 操作。

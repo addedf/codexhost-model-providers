@@ -93,24 +93,63 @@ try {
   const rules=providers.map(p=>({id:p.id,base:p.baseUrl,visible:true,selected:[model],capabilities:[{id:model,levels:['medium','high']}]}));
   const values={pickerV1:JSON.stringify({version:1,rules})};
   const calls=[];
-  const chats=new Map([['old',{id:'old',modelProvider:'provider0',model,reasoningEffort:'medium'}]]);
-  let busy=false;
+  const source={id:'old',modelProvider:'provider0',model,reasoningEffort:'medium',
+    cwd:'/example',projectId:'example-project',updatedAt:1234};
+  const chats=new Map([['old',source]]);
+  const turns=[
+    {id:'first',status:'completed',items:[
+      {type:'userMessage',content:[{type:'text',text:'Initial task'},{type:'image',url:'private-image'}]},
+    ]},
+    {id:'last',status:'completed',items:[
+      {type:'userMessage',content:[{type:'text',text:'Last question'}]},
+      {type:'commandExecution',aggregatedOutput:'private-tool-output'},
+      {type:'reasoning',text:['private-reasoning']},
+      {type:'agentMessage',text:'Last answer',phase:'final_answer'},
+    ]},
+  ];
+  const injected=[];
+  const starts=[];
+  let busy=false, invalidTarget=false;
   const page=await load({values,cwd:'/example',ask:async(method,p)=>{
     calls.push(method);
     if(method==='modelProvider/list')return {data:providers,defaultProviderId:'openai',canChangeDefault:true};
-    if(method==='thread/read')return {thread:{...chats.get(p.threadId),status:{type:busy?'active':'idle'}}};
+    if(method==='thread/read'){
+      assert.equal(p.includeTurns,false);
+      return {thread:{...chats.get(p.threadId),status:{type:busy?'active':'idle'}}};
+    }
+    if(method==='thread/turns/list'){
+      assert.equal(p.threadId,source.id);
+      assert.equal(p.itemsView,'summary');
+      assert.equal(p.deferImages,true);
+      assert.ok(p.limit>0&&['asc','desc'].includes(p.sortDirection));
+      const ordered=p.sortDirection==='asc'?turns:[...turns].reverse();
+      return {data:ordered.slice(0,p.limit),nextCursor:null};
+    }
+    if(method==='thread/sample'){
+      assert.equal(p.threadId,source.id);
+      assert.equal(p.expectedTurnId,turns.at(-1).id);
+      assert.equal(p.disableMcp,true);
+      return {responseId:'sample',sourceTurnId:p.expectedTurnId,text:'Summary from Studio'};
+    }
     if(method==='thread/settings/update'){
       chats.get(p.threadId).reasoningEffort=p.effort;
       return {};
     }
-    if(method==='thread/fork'){
-      assert.equal(p.threadId,'old');
-      assert.equal(p.deferGoalContinuation,true);
-      assert.equal(p.modelProvider,'provider1');
-      assert.equal(p.model,model);
-      const thread={id:'branch',forkedFromId:p.threadId,model:p.model,modelProvider:p.modelProvider,reasoningEffort:p.config.model_reasoning_effort};
-      chats.set('branch',thread);
+    if(method==='thread/start'){
+      starts.push(p);
+      const thread={id:'new'+starts.length,model:p.model,modelProvider:p.modelProvider,ephemeral:false,
+        cwd:p.cwd,projectId:p.projectId,reasoningEffort:p.config.model_reasoning_effort,
+        forkedFromId:null,parentThreadId:invalidTarget?source.id:null};
+      chats.set(thread.id,thread);
       return {thread,model:p.model,modelProvider:p.modelProvider};
+    }
+    if(method==='thread/name/set'){
+      chats.get(p.threadId).name=p.name;
+      return {};
+    }
+    if(method==='thread/inject_items'){
+      injected.push(p);
+      return {};
     }
     throw Error('Unexpected method '+method);
   }});
@@ -146,27 +185,103 @@ try {
   await page.locator('.mp-levels').first().getByText('高',{exact:true}).click();
   await page.locator('[data-provider-notice]').filter({hasText:'当前聊天使用'}).waitFor();
   assert.equal(chats.get('old').reasoningEffort,'high');
-  await second.click();
+  const original=structuredClone(source);
+  const dialog=page.locator('[data-chdm-transfer]');
+  const summary=dialog.locator('textarea[data-chdm-summary]');
+  const confirm=dialog.locator('[data-chdm-confirm]');
+  async function preview() {
+    await second.click();
+    await page.waitForFunction(()=>document.querySelector('textarea[data-chdm-summary]')?.value.includes('Last answer'));
+    const text=await summary.inputValue();
+    assert.match(text,/Initial task/);
+    assert.match(text,/Last question/);
+    assert.doesNotMatch(text,/private-/);
+  }
+  await preview();
+  for(const label of ['Studio','Personal','gateway.invalid',model]) assert.ok((await dialog.innerText()).includes(label));
+  const beforeChange=await summary.inputValue();
+  providers[0].baseUrl+='/changed';
+  await dialog.locator('[data-chdm-summarize]').click();
+  await dialog.locator('[role=alert]').filter({hasText:'原供应商配置已变化'}).waitFor();
+  assert.equal(await summary.inputValue(),beforeChange);
+  providers[0].baseUrl=rules[0].base;
   await page.locator('[data-chdm-cancel]').click();
-  assert.ok(!calls.includes('thread/fork'));
+  assert.ok(!calls.includes('thread/sample'));
+  assert.equal(starts.length,0);
   busy=true;
   await second.click();
-  await page.locator('[data-chdm-confirm]').click();
   await page.locator('[data-provider-notice]').filter({hasText:'结束运行'}).waitFor();
-  assert.ok(!calls.includes('thread/fork'));
+  assert.equal(await dialog.count(),0);
   busy=false;
-  await second.click();
-  await page.locator('[data-chdm-confirm]').click();
-  await page.waitForFunction(()=>window.nav[0]==='branch');
-  assert.equal(calls.filter(m=>m==='thread/fork').length,1);
-  await second.click();
-  await page.locator('[data-chdm-cancel]').waitFor();
+  await preview();
+  busy=true;
+  await confirm.click();
+  await dialog.waitFor({state:'detached'});
+  assert.equal(starts.length,0);
+  busy=false;
+  await preview();
+  turns.at(-1).id='changed';
+  await confirm.click();
+  await dialog.waitFor({state:'detached'});
+  assert.equal(starts.length,0);
+  await preview();
+  providers[1].baseUrl='https://changed.invalid/v1';
+  await confirm.click();
+  await dialog.waitFor({state:'detached'});
+  providers[1].baseUrl=rules[1].base;
+  await page.evaluate(()=>window.refresh());
+  assert.equal(starts.length,0);
+  assert.ok(!calls.includes('thread/sample'));
+  await preview();
+  invalidTarget=true;
+  await confirm.click();
+  await dialog.waitFor({state:'detached'});
+  assert.equal(starts.length,1);
+  assert.deepEqual(injected,[]);
+  assert.deepEqual(await page.evaluate(()=>window.nav),[]);
+  invalidTarget=false;
+  await preview();
+  await dialog.locator('[data-chdm-summarize]').click();
+  await page.waitForFunction(()=>document.querySelector('textarea[data-chdm-summary]')?.value.includes('Summary from Studio'));
+  assert.equal(starts.length,1);
+  const edited='Reviewed handoff only';
+  await summary.fill(edited);
+  await confirm.click();
+  await page.waitForFunction(()=>window.nav[0]==='new2');
+  assert.equal(starts.length,2);
+  const creation=starts[1];
+  assert.equal(creation.cwd,source.cwd);
+  assert.equal(creation.projectId,source.projectId);
+  assert.equal(creation.historyMode,'paginated');
+  assert.equal(creation.modelProvider,'provider1');
+  assert.equal(creation.model,model);
+  assert.equal(creation.allowProviderModelFallback,false);
+  assert.equal(creation.ephemeral,false);
+  assert.ok(!('threadId' in creation));
+  assert.equal(chats.get('new2').reasoningEffort,'medium');
+  assert.ok(chats.get('new2').name);
+  assert.deepEqual(source,original);
+  assert.equal(injected.length,1);
+  const text=injected[0].items[0].content[0].text;
+  assert.ok(text.endsWith(edited));
+  assert.doesNotMatch(text,/Initial task|Last question|Last answer|private-|Summary from Studio/);
+  assert.deepEqual(injected[0],{threadId:'new2',items:[{type:'message',role:'user',content:[{type:'input_text',text}]}]});
+  await preview();
+  const localSummary=await summary.inputValue();
+  await confirm.click();
+  await page.waitForFunction(()=>window.nav[1]==='new3');
+  assert.equal(injected.length,2);
+  assert.equal(injected[1].threadId,'new3');
+  assert.ok(injected[1].items[0].content[0].text.endsWith(localSummary));
+  await preview();
   await page.evaluate(()=>window.__codexhostDesktopExtensionsV1.reconcile([]));
-  assert.equal(await page.locator('[data-chdm-transfer]').count(),0);
-  assert.equal(calls.filter(m=>m==='thread/fork').length,1);
+  assert.equal(await dialog.count(),0);
+  assert.equal(starts.length,3);
+  assert.equal(calls.filter(m=>m==='thread/sample').length,1);
+  for (const method of ['thread/fork','turn/start','config/batchWrite','thread/delete']) assert.ok(!calls.includes(method),method);
   assert.equal(await page.locator(entry).count(),0);
   assert.equal(await page.locator('[data-stock]').count(),1);
   assert.deepEqual(errors,[]);
   await page.close();
-  console.log('PASS duplicate IDs, unsent drafts, current thread effort, cancel, busy, confirmed fork, disable');
+  console.log('PASS menu, drafts, effort, cancel, busy, stale preview, changed address, parent rejection, optional summary, independent chat, disable');
 } finally { await browser.close(); }
