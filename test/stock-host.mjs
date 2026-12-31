@@ -31,8 +31,13 @@ const host = [
     digest: '38306610d40c780f8a3f6539cce6ea7d3d20b413e7df6dc7d43b53ced60cbcab',
     rendererDigest: 'f1bc38fd65666a0241e7808a7713612814f3ff3efb49f20bad830ca94a619bd0',
   },
+  {
+    version: '0.70.0', engine: 'host-chunk-QAGM4YZU.mjs', engineExport: 'm',
+    digest: 'a1ee370d4d9e4681674655f1b7a052694eb6b91677acb57c4f348ac83182717f',
+    rendererDigest: '4fa20df8637f72a72bd481195a21625cfaf4cd90901990448e633a9a5f76a0d5',
+  },
 ].find(entry => entry.version === version);
-assert.ok(host, 'Set CODEXHOST_APP to the original CodexHost 0.66.0, 0.68.0 or 0.69.0 app directory.');
+assert.ok(host, 'Set CODEXHOST_APP to the original CodexHost 0.66.0, 0.68.0, 0.69.0 or 0.70.0 app directory.');
 export const rendererDigest = host.rendererDigest;
 const sandbox = '/usr/bin/sandbox-exec';
 const cli = resolve(process.env.CODEX_CLI || '/Applications/ChatGPT.app/Contents/Resources/codex-cli/bin/codex');
