@@ -4,6 +4,10 @@
 
 **[下载 2.0.1 正式版 ZIP](https://github.com/addedf/codexhost-model-providers/releases/download/v2.0.1/model-providers.zip)** · [版本与校验文件](https://github.com/addedf/codexhost-model-providers/releases/tag/v2.0.1) · [从预览版升级](#从预览版升级) · [English](#english)
 
+## 源码变更
+
+插件只添加已开启显示且已勾选的模型。要在网关聊天里切回内置账号，在「模型供应商 → ChatGPT → 管理模型」中勾选需要的模型，开启「显示带 ChatGPT 标识的模型」并保存。关闭开关会保留勾选项。显示「仅原生」时，插件不添加带 ChatGPT 标识的选项，Codex 原生菜单保持不变。
+
 ## 安装和使用
 
 适用于 macOS 本机项目。测试组合为 Apple Silicon、原版 [CodexHost](https://github.com/BytePioneer-AI/codex-host) 0.66.0、桌面应用 26.1218.102019 随附的 Codex CLI。请先确认 CodexHost 增强模式可用。插件只需要一个 ZIP，无需单独安装 Python、npm 模块、代理或适配器。

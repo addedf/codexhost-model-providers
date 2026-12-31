@@ -4,10 +4,12 @@ import spec from '../src/catalog.json' with { type: 'json' };
 import { catalog, validateSelection } from '../src/host.mjs';
 import { base, choices, fixture } from './same-gateway.mjs';
 
-test('native account follows the complete local catalog in order, without querying gateways', async () => {
+const accountRule = { id:'openai', base:'', visible:true, selected:['shared','second'] };
+
+test('only an explicit account selection fetches the local catalog across pages', async () => {
   const { ask, calls } = fixture();
   assert.deepEqual(spec, { openai: { label: 'ChatGPT', prefix: 'codex' } });
-  const { providers, rows } = await catalog(ask, []);
+  const { providers, rows } = await catalog(ask, [accountRule]);
   assert.deepEqual(providers.map(p => p.id), ['openai']);
   assert.deepEqual(rows.map(r => r.slug), ['shared', 'second']);
   assert.deepEqual(calls, [
@@ -17,8 +19,27 @@ test('native account follows the complete local catalog in order, without queryi
   ]);
 });
 
+test('unselected account stays a handoff source without adding models or accepting stale targets', async () => {
+  const { ask, rules, calls } = fixture();
+  const target = (await catalog(ask, [...rules, accountRule], 'alpha')).rows.find(r=>r.provider==='openai');
+  assert.equal(target.model,'shared');
+  calls.length = 0;
+  for (const extras of [[], [accountRule,accountRule], [{...accountRule,visible:false}],
+    [{...accountRule,selected:[]}], [{...accountRule,selected:['codex/shared','auto']}],
+    [{...accountRule,base:'https://stale.invalid'}]]) {
+    for (const source of [undefined,'openai','alpha','beta']) {
+      const { providers, rows } = await catalog(ask, [...rules,...extras], source);
+      assert.equal(providers.find(p=>p.id==='openai').label,'ChatGPT');
+      assert.deepEqual(rows.map(r=>[r.provider,r.model]),choices.map(c=>[c.provider,c.model]));
+    }
+    await assert.rejects(validateSelection(ask, [...rules,...extras], 'alpha', target));
+  }
+  assert.ok(calls.every(c=>c.method==='modelProvider/list'));
+});
+
 test('same endpoint and model keep distinct provider identities, including in scoped menus', async () => {
   const { ask, rules, calls, providers } = fixture();
+  rules.push(accountRule);
   for (const source of ['openai', 'alpha', 'beta']) {
     const { rows } = await catalog(ask, rules, source);
     assert.equal(rows.length, 5);
@@ -42,7 +63,7 @@ test('an explicit selection is required even for the active gateway and legacy +
     [{ ...rule, visible: 'true' }], [{ ...rule, selected: [] }], [{ ...rule, selected: undefined }],
     [{ ...rule, base: base + '/different' }], [{ ...rule, selected: ['codex/shared', 'chdm-beta/shared', 'auto'] }]]) {
     const { rows } = await catalog(ask, rules, 'alpha');
-    assert.ok(rows.length && rows.every(r => r.provider === 'openai'));
+    assert.deepEqual(rows, []);
   }
   providers.canChangeDefault = false;
   assert.deepEqual(await catalog(ask, [rule]), { providers: [], rows: [] });
@@ -75,12 +96,13 @@ test('saved native IDs never introduce hidden, removed or duplicate-hidden model
   pages[1].data.push({ model: 'shared', hidden: true });
   const account = { id: 'openai', base: '', visible: true, selected: ['hidden', 'removed', 'shared', 'second'] };
   assert.deepEqual((await catalog(ask, [account])).rows.map(r => r.model), ['second']);
-  assert.deepEqual((await catalog(ask, [{ ...account, selected: [] }])).rows.map(r => r.model), ['second']);
+  assert.deepEqual((await catalog(ask, [{ ...account, selected: [] }])).rows, []);
 });
 
 test('custom models survive empty, malformed and incomplete native catalogs', async () => {
   for (const response of [{ data: [] }, null, { data: [], nextCursor: 'two' }]) {
     const { ask, pages, rules, calls } = fixture();
+    rules.push(accountRule);
     pages[0] = pages[1] = response;
     const { rows } = await catalog(ask, rules);
     assert.deepEqual(rows.map(r => r.slug), choices.map(c => c.alias));

@@ -6,7 +6,7 @@ export function reasoning() {
   const titles={none:'关闭',minimal:'极低',low:'低',medium:'中',high:'高',xhigh:'超高',max:'最高',ultra:'Ultra'};
   function preset(id) {
     const name=id.toLowerCase().split('/').pop().replace(/-20\d\d-?\d\d-?\d\d$/,'');
-    if(/^glm-5\.[34]$/.test(name))return ['low high max','max'];
+    if(['glm-5.3','glm-5.3-flash','glm-5.4'].includes(name))return ['low high max','max'];
     if(name==='glm-5.2')return ['max','max'];
     if(/^(?:deepseek|ds)-(?:flash|v4(?:\.1)?-(?:flash|pro)(?:-\d{4})?)$/.test(name))return ['none low high max','high'];
     if(/^gemini-(?:3-pro(?:-preview)?)$/.test(name))return ['low high','high'];

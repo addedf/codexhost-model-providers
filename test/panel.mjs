@@ -124,7 +124,7 @@ try{
   const models=[fast,pro,shared,preview,custom,unknown];
   const capabilities=[
     {id:fast,levels:['low','high'],preferred:'high'},
-    {id:pro,levels:['none','low','high','max'],preferred:'high'},
+    {id:pro,levels:['none','low','high','max'],preferred:'high',contextWindow:131072,supportsSearchTool:true},
     {id:shared,levels:['low','medium','high','xhigh','max'],preferred:'medium'},
     {id:preview,levels:['low','high'],preferred:'high'},
     {id:custom,levels:['minimal','medium'],preferred:'medium'},
@@ -261,12 +261,14 @@ try{
     const find=root.locator('#find'), search=root.locator('#findModel');
     await action('add').waitFor();
     await noHelp();
-    assert.equal(await row('ChatGPT').getByRole('switch').isDisabled(),true);
+    const accountSwitch=row('ChatGPT').getByRole('switch');
+    assert.equal(await accountSwitch.isDisabled(),false);
+    await row('ChatGPT').getByText('仅原生').waitFor();
     await find.fill('GATEWAY.invalid');
     assert.equal(await root.locator('.card').count(),1);
     await row('示例账户').waitFor();
     await find.fill('');
-    assert.equal(await row('ChatGPT').getByRole('switch').getAttribute('aria-checked'),'true');
+    assert.equal(await accountSwitch.getAttribute('aria-checked'),'false');
     for(const provider of ['Alpha','示例账户']){
       assert.equal(await row(provider).getByRole('switch').getAttribute('aria-checked'),'false');
       await row(provider).getByText('已隐藏').waitFor();
@@ -387,6 +389,20 @@ try{
     await action('add').waitFor();
     expectGatewayCalls(alpha);
     assert.equal((await state()).writes.length,1);
+    await accountSwitch.click();
+    await model(shared).getByText('原生目录').waitFor();
+    assert.equal(await root.locator('#count').textContent(),'0 / 2');
+    assert.equal(await root.locator('#visible').isChecked(),true);
+    assert.equal(await action('save').isDisabled(),true);
+    await model('model-a').getByRole('checkbox').check();
+    await action('save').click();
+    await row('ChatGPT').getByText('1 个模型').waitFor();
+    assert.deepEqual((await rule('openai')).selected,['model-a']);
+    await row('ChatGPT').locator('.manage').click();
+    await model('model-a').getByRole('checkbox').uncheck();
+    await action('save').click();
+    await row('ChatGPT').getByText('仅原生').waitFor();
+    assert.equal(await rule('openai'),undefined);
     await row('ChatGPT').locator('.manage').click();
     await model(shared).getByText('原生目录').waitFor();
     await noHelp();
@@ -398,6 +414,14 @@ try{
     await action('save').click();
     await action('add').waitFor();
     assert.deepEqual((await rule('openai')).efforts,[{id:shared,level:'ultra'}]);
+    assert.deepEqual((await rule('openai')).selected,[shared]);
+    const savedAccount=await rule('openai');
+    await accountSwitch.click();
+    await row('ChatGPT').getByText('仅原生').waitFor();
+    assert.deepEqual(await rule('openai'),{...savedAccount,visible:false});
+    await accountSwitch.click();
+    await row('ChatGPT').getByText('1 个模型').waitFor();
+    assert.deepEqual(await rule('openai'),savedAccount);
     assert.ok((await rule('openai')).capabilities.find(c=>c.id===shared).levels.includes('ultra'));
     assert.equal((await state()).writes.length,1);
     expectCalls();

@@ -116,7 +116,6 @@ import panelStyles from './panel.css';
       return Array.isArray(rule?.selected)?distinct(rule.selected):[];
     }
     function shown(p){
-      if(p.id==='openai')return true;
       const rule=ruleFor(p);
       return canEdit(p)&&rule?.visible===true&&selection(rule).length>0;
     }
@@ -137,9 +136,8 @@ import panelStyles from './panel.css';
       let total=0;
       $('.cards').innerHTML=providers.map((p,i)=>{
         const rule=ruleFor(p),active=shown(p),usable=canEdit(p);
-        const fixed=p.id==='openai';
         const ids=selection(rule);
-        const summary=ids.length?ids.length+' 个模型':'跟随目录';
+        const summary=active?ids.length+' 个模型':p.id==='openai'?'仅原生':'已隐藏';
         const path=p.id==='openai'?'内置账号':address(p.baseUrl)||'请在原生设置中管理此地址';
         if(q&&![label(p),path,...ids].some(s=>String(s).toLowerCase().includes(q)))return '';
         total++;
@@ -147,9 +145,9 @@ import panelStyles from './panel.css';
         return '<section class="card grid" data-row="'+i+'"><div class="identity">'+mark(p)+
           '<div><div class="title"><strong>'+clean(label(p))+'</strong>'+note+
           '</div><div class="meta" title="'+clean(path)+'">'+clean(path)+'</div></div></div>'+
-          '<span class="count" title="'+clean(ids.join('、'))+'">'+(active?summary:'已隐藏')+'</span>'+
+          '<span class="count" title="'+clean(ids.join('、'))+'">'+summary+'</span>'+
           '<button role="switch" aria-label="显示 '+clean(label(p))+'" aria-checked="'+active+'" data-op="toggle" '+
-          (fixed||!usable?'disabled':'')+' title="'+(fixed?'保留内置账号':'在原生列表中显示')+'"><i></i></button>'+
+          (!usable?'disabled':'')+' title="'+(p.id==='openai'?'显示带 ChatGPT 标识的模型':'在原生列表中显示')+'"><i></i></button>'+
           '<button class="manage" data-op="edit" aria-label="管理 '+clean(label(p))+' 的模型" '+(!usable?'disabled':'')+'>管理模型'+icon('right',14)+'</button></section>';
       }).join('')||empty('未找到匹配的供应商');
       $('#total').textContent=total;
@@ -291,7 +289,7 @@ import panelStyles from './panel.css';
       if(gone)return;
       ids=distinct([...selected,...ids]);
       edit={p,fresh,personal,available:ids,capabilities,onlySelected:false,
-        selected:new Set(personal&&!selected.length?ids:selected),
+        selected:new Set(selected),
         choices:new Map((existing?.efforts||[]).map(v=>[v.id,v.level]))};
       let keyWarning='';
       if(p&&!personal){
@@ -304,7 +302,9 @@ import panelStyles from './panel.css';
         if(gone)return;
       }
       const canRemove=p&&owned(p.id)&&p.id!==primary;
-      const show=p&&!personal?'<label class="check"><input type="checkbox" id="visible" '+(shown(p)?'checked':'')+'>在模型列表中显示</label>':'';
+      const showOnSave=p&&(shown(p)||(personal&&!selected.length));
+      const show=p?'<label class="check"><input type="checkbox" id="visible" '+(showOnSave?'checked':'')+'>'+
+        (personal?'显示带 ChatGPT 标识的模型':'在模型列表中显示')+'</label>':'';
       const keyField=(id,placeholder)=>'<input id="'+id+'" aria-label="API 密钥" type="password" autocomplete="new-password" spellcheck="false" placeholder="'+placeholder+'">';
       const query='<button data-op="discover">'+icon('refresh',15)+'获取模型</button>';
       const editable=p&&!personal&&/^[A-Za-z0-9_-]{1,90}$/.test(p.id);
@@ -361,7 +361,8 @@ import panelStyles from './panel.css';
       all.disabled=!matches.length;
       all.checked=num>0&&num===matches.length;
       all.indeterminate=num>0&&num<matches.length;
-      $('[data-op=save]').disabled=edit.selected.size===0&&!$('#model').value.trim();
+      const clearingAccount=edit.personal&&selection(ruleFor(edit.p)).length>0;
+      $('[data-op=save]').disabled=!clearingAccount&&edit.selected.size===0&&!$('#model').value.trim();
     }
     function renderModels(){
       picker.close();
@@ -546,6 +547,7 @@ import panelStyles from './panel.css';
     }
     async function save(){
       if(!$('.entry').hidden&&$('#model').value.trim())addManual();
+      if(edit.personal&&!edit.selected.size)return persist(edit.p.id,null);
       if(!edit.selected.size)throw problem('请至少选择一个模型。');
       const wasNew=!edit.p;
       const key=enteredKey();
@@ -577,7 +579,7 @@ import panelStyles from './panel.css';
       }
     }
     async function toggle(p){
-      if(!canEdit(p)||p.id==='openai')return;
+      if(!canEdit(p))return;
       const last=ruleFor(p);
       if(!selection(last).length){
         await editProvider(p);if(!gone)$('#visible').checked=true;return;

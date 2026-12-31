@@ -36,7 +36,8 @@ export function directory(spec, profiles = reasoning(), names = providerNames())
       const models = [...new Set((rule?.selected || []).filter(validModel))].slice(0, 300);
       if (id === 'openai') {
         if (p.settings?.type && p.settings.type !== 'openai') continue;
-        candidates.push({ id, ...spec.openai, base: '', address: '', rule: models.length ? rule : null, models });
+        // The account can still be the source of a handoff with no selected targets.
+        candidates.push({ id, ...spec.openai, base: '', address: '', rule, models });
         continue;
       }
       const address = endpoint(base);
@@ -54,8 +55,8 @@ export function directory(spec, profiles = reasoning(), names = providerNames())
     // A stale preference must never revive a hidden or removed account model.
     const hidden = new Set(rows.filter(m => m?.hidden).map(m => m.model));
     const available = new Map(rows.filter(m => validModel(m?.model) && !hidden.has(m.model)).map(m => [m.model, m]));
-    const ids = personal && !p.rule ? [...available.keys()] : p.models;
-    return ids.flatMap(model => {
+    // A catalog supplies capabilities, never an implicit selection.
+    return p.models.flatMap(model => {
       const native = available.get(model);
       if (hidden.has(model) || (personal && !native)) return [];
       const profile = profiles.fromRule(model, p.id, p.rule, native);

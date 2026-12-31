@@ -6,6 +6,7 @@ import { fixture } from './same-gateway.mjs';
 
 test('same endpoint and model have independent pins that can be removed', async () => {
   const { ask, rules } = fixture();
+  rules.push({ id:'openai', base:'', visible:true, selected:['shared'] });
   for (const [i, level] of ['low', 'max'].entries()) {
     rules[i].capabilities = [{ id: 'shared', levels: [level, 'high'], preferred: 'high' }];
     rules[i].efforts = [{ id: 'shared', level }];
@@ -52,7 +53,8 @@ test('unknown models carry no inherited effort and explicit none remains selecta
 test('only known gateway families use effort presets, explicit levels always win', () => {
   const profiles = reasoning();
   for (const [id, levels] of [['gpt-5-mini', ['minimal', 'low', 'medium', 'high']],
-    ['vendor/gemini-3-pro-preview', ['low', 'high']], ['glm-5.3', ['low', 'high', 'max']]]) {
+    ['vendor/gemini-3-pro-preview', ['low', 'high']], ['glm-5.3', ['low', 'high', 'max']],
+    ['glm-5.3-flash', ['low', 'high', 'max']]]) {
     assert.deepEqual(profiles.resolve(id).levels, levels);
     assert.deepEqual(profiles.resolve(id, { personal: true }).levels, []);
     assert.deepEqual(profiles.resolve(id, { capability: { levels: [] } }).levels, []);
