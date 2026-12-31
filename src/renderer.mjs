@@ -1,6 +1,6 @@
 import {menuName} from './model-name.mjs';
 import {composerState, committedParents} from './composer.mjs';
-import {pickerCatalog, validateSelection} from './host.mjs';
+import {pickerCatalog, providerLabel, validateSelection} from './host.mjs';
 import {confirmTransfer} from './transfer.mjs';
 import {inPlace} from './inplace.mjs';
 import {returnRoutes} from './returns.mjs';
@@ -58,21 +58,61 @@ function labelNotice(icon,enabled,changed,next) {
 
 // Desktop retains the selected ID even when its catalog has no display name.
 // Follow that ID, including when React reuses a "Custom" text node across models.
-function composerLabels(api) {
+function composerLabels(api,direct) {
   let changed = new Map(), enabled = new Set(), revision = 0;
+  let bindings = new WeakMap(), badges = new Set();
   let buttons = [];
   const observer = new MutationObserver(paint);
+  // Cache per composer, not per model. A route can change without a new slug.
+  function binding(ctx,model) {
+    const {root,id,draftId,route:{manager}}=ctx;
+    const saved=bindings.get(root);
+    if (saved && saved.id===id && saved.draftId===draftId && saved.manager===manager && saved.model===model)
+      return saved.label;
+    const pending={id,draftId,manager,model};
+    bindings.set(root,pending);
+    const ask=(method,params)=>manager.sendRequest(method,params);
+    (async()=>{
+      const active=id ? await direct.view(await readThread(ask,id)) : null;
+      if (id && (!active.modelProvider || active.model!==model)) return;
+      const result=await ask('modelProvider/list',{});
+      if (bindings.get(root)!==pending) return;
+      pending.label=providerLabel(result,active?.modelProvider);
+      paint();
+    })().catch(()=>{}); // Never infer the provider from a matching model ID.
+  }
+  function set(ctx,model,label) {
+    const {root,id,draftId,route:{manager}}=ctx;
+    bindings.set(root,{id,draftId,manager,model,label});
+    paint();
+  }
   function paint() {
     observer.disconnect();
     const next = new Map();
+    const kept = new Set();
     for (const button of buttons) {
       if (!button.isConnected) continue;
       observer.observe(button,{childList:true,subtree:true,characterData:true,
         attributes:true,attributeFilter:['data-model-selection-label']});
-      for (const label of button.querySelectorAll('[data-model-selection-label]')) {
+      let ctx;
+      try { ctx=context(button.closest(composer)); } catch {}
+      const labels=button.querySelectorAll('[data-model-selection-label]');
+      // During transitions the trigger can contain the old and new names.
+      const model=labels[0]?.dataset.modelSelectionLabel;
+      const provider=ctx && model && binding(ctx,model);
+      for (const label of labels) {
         const id = label.dataset.modelSelectionLabel;
+        if (provider && id===model) {
+          const badge=label.querySelector(':scope > [data-mp-provider]') || document.createElement('span');
+          if (!badge.parentNode) {
+            badge.dataset.mpProvider='';
+            label.append(badge);
+          }
+          if (badge.textContent!==' · '+provider) badge.textContent=' · '+provider;
+          kept.add(badge);
+        }
         if (!enabled.has(id)) continue;
-        const text = (label.querySelector('.truncate') || label).firstChild;
+        const text = (label.querySelector('[class*="ModelPickerTriggerModelText"],.truncate') || label).firstChild;
         if (text?.nodeType !== Node.TEXT_NODE) continue;
         const old = changed.get(text);
         const original = old?.name === text.data ? old.original : text.data;
@@ -88,6 +128,8 @@ function composerLabels(api) {
     for (const [text,old] of changed) {
       if (!next.has(text) && text.data === old.name) text.data = old.original;
     }
+    for (const badge of badges) if (!kept.has(badge)) badge.remove();
+    badges=kept;
     changed = next;
   }
   function sync() {
@@ -100,12 +142,42 @@ function composerLabels(api) {
   }
   async function reload() {
     const request = ++revision;
-    const rules = await preferences(api).catch(()=>[]);
+    const saved = await preferences(api).catch(()=>[]);
     if (revision !== request) return;
-    enabled = new Set(rules.flatMap(r=>r?.visible && r.id!=='openai' && Array.isArray(r.selected) ? r.selected : []));
+    bindings=new WeakMap();
+    enabled = new Set(saved.flatMap(r=>r?.visible && r.id!=='openai' && Array.isArray(r.selected) ? r.selected : []));
     sync();
   }
-  return {sync,reload,dispose(){revision++;buttons=[];paint();}};
+  return {sync,reload,set,dispose(){revision++;bindings=new WeakMap();buttons=[];paint();}};
+}
+
+// The stock radio reflects only the model slug. Keep the row usable and
+// restore its latest native state when the provider menu goes away.
+function stockChecks(list) {
+  const muted=new Set();
+  let suppress=false;
+  const observer=new MutationObserver(sync);
+  function sync(changes=observer.takeRecords()) {
+    observer.disconnect();
+    for (const {type,target} of changes) {
+      if (type==='attributes' && muted.delete(target)) target.removeAttribute('data-mp-muted');
+    }
+    for (const row of muted) {
+      if (suppress && list.contains(row)) continue;
+      row.removeAttribute('data-mp-muted');
+      row.setAttribute('aria-checked','true');
+      muted.delete(row);
+    }
+    if (!suppress) return;
+    for (const row of list.querySelectorAll('[role=menuitemradio][aria-checked=true]')) {
+      if (row.closest('[data-provider-picker]')) continue;
+      muted.add(row);
+      row.dataset.mpMuted='';
+      row.setAttribute('aria-checked','false');
+    }
+    observer.observe(list,{subtree:true,childList:true,attributes:true,attributeFilter:['aria-checked']});
+  }
+  return value=>{suppress=value;sync();};
 }
 
 function context(root) {
@@ -218,7 +290,7 @@ export function installMenu(api) {
   const naming = pendingTitles(session);
   const routes = returnRoutes();
   const direct = inPlace(api);
-  const labels = composerLabels(api);
+  const labels = composerLabels(api,direct);
   labels.reload();
   let manager,detach;
   const css = document.createElement('style');
@@ -291,11 +363,13 @@ export function installMenu(api) {
       };
       if (inline) {
         const updated=await direct.switchModel({thread:item.native,target,current:still,ask});
-        if (record===item && still()) {
+        if (!still()) return;
+        labels.set(ctx,updated.model,target.label);
+        if (record===item) {
           item.native={...updated,modelProvider:item.native.modelProvider};
           item.source={id:target.provider,label:target.label,base:target.base};
           item.apply?.(updated);
-        }
+        } else if (record?.ctx.id===ctx.id) invalidate();
         return;
       }
       if (ctx.id && target.provider !== item.source.id) {
@@ -320,7 +394,10 @@ export function installMenu(api) {
         const route=!ctx.id && await direct.newChat(ask,target,still);
         const updated = await openSelection({ask, target:route?.target||target, threadId:ctx.id, cwd:ctx.cwd,
           workspace, ...project, current:still, bind:route?.bind, open});
-        if (ctx.id && record === item && current(ctx)) item.apply?.(updated);
+        if (ctx.id && current(ctx)) {
+          labels.set(ctx,updated.model,target.label);
+          if (record === item) item.apply?.(updated);
+        }
       }
     } catch {
       say('未能确认模型切换。请核对供应商和聊天列表后再发送消息。');
@@ -353,7 +430,11 @@ export function installMenu(api) {
     }
     let closeSlider;
     const controls = [];
+    item.stock=stockChecks(item.list);
+    const syncStock=()=>item.stock(!!thread && (thread.modelProvider!=='openai' ||
+      !!group.querySelector('[role=menuitemradio][aria-checked=true]')));
     item.apply = updated => {
+      thread=updated;
       closeSlider?.();
       closeSlider = undefined;
       for (const {target, model, level} of controls) {
@@ -364,6 +445,7 @@ export function installMenu(api) {
           level.textContent = titles[target.effort] || target.effort;
         }
       }
+      syncStock();
     };
     function addRow(target) {
       const line = document.createElement('div');
@@ -394,6 +476,7 @@ export function installMenu(api) {
     return rows => {
       if (record !== item || !activeList(item.list) || !current(item.ctx)) return;
       rows.forEach(addRow);
+      syncStock();
       if (item.group || !group.childElementCount) return;
       item.group=group;
       const heading = item.list.querySelector(':scope > [data-menu-section-label]');
@@ -420,11 +503,13 @@ export function installMenu(api) {
     const sourceId = active?.modelProvider;
     if (ctx.id && !sourceId) return;
     item.catalogPrimary=sourceId;
-    const {providers, custom, accountRows} = await pickerCatalog(ask,rules,sourceId);
+    const {source, label, providers, custom, accountRows} = await pickerCatalog(ask,rules,sourceId);
     if (record !== item || !activeList(item.list) || !current(ctx)) return;
     item.source = providers.find(p=>p.id===sourceId) || {id:sourceId,label:sourceId};
     // The current provider affects routing, not which options the user selected.
-    const append = createGroup(item,active);
+    const model=active?.model ?? ctx.root.querySelector(trigger+' [data-model-selection-label]')?.dataset.modelSelectionLabel;
+    if (model) labels.set(ctx,model,label);
+    const append = createGroup(item,active || (source && model ? {modelProvider:source,model} : null));
     append(custom);
     append(await accountRows());
   }
@@ -441,7 +526,7 @@ export function installMenu(api) {
     const lists = [...document.querySelectorAll(picker)].filter(activeList);
     const list = lists.length===1 ? lists[0] : null;
     if (list && list===record?.list && current(record.ctx) && (!record.group || record.group.isConnected)) return;
-    record?.group?.remove(); record=null;
+    release();
     if (!list) return;
     try {
       const ctx=context(rootNow());
@@ -452,7 +537,8 @@ export function installMenu(api) {
     } catch { say('无法识别本机聊天，请检查 CodexHost 版本。'); }
   }
   function schedule() { if(live && !raf) raf=requestAnimationFrame(refresh); }
-  function invalidate() { record?.group?.remove(); record=null; schedule(); }
+  function release() { record?.stock?.(false); record?.group?.remove(); record=null; }
+  function invalidate() { release(); schedule(); }
   function remember(e) { const el=e.target?.closest?.(trigger); if(el) {last=el;schedule();} }
   const observer=new MutationObserver(changes=>{
     if (record && !record.list.isConnected) return schedule();
@@ -477,6 +563,6 @@ export function installMenu(api) {
     labels.dispose();
     switching?.removeAttribute('data-mp-switching');
     naming.dispose(); detach?.();
-    unsubscribe?.(); record?.group?.remove(); notice?.remove(); css.remove();
+    unsubscribe?.(); release(); notice?.remove(); css.remove();
   };
 }

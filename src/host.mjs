@@ -1,5 +1,17 @@
 import spec from './catalog.json' with { type: 'json' };
 import { directory } from './directory.mjs';
+import { providerNames } from './provider-name.mjs';
+import { routerId } from './inplace.mjs';
+
+// A hidden gateway can still serve an existing conversation.
+export function providerLabel(result, id=result?.defaultProviderId) {
+  if (!id || id===routerId) return;
+  const matches=result?.data?.filter(p=>p?.id===id);
+  if (matches?.length!==1) return;
+  const [p]=matches;
+  if (id==='openai') return spec.openai.label;
+  if (p.settings?.type==='customGateway') return providerNames().displayName(p.name || id);
+}
 
 // ask is the local desktop manager's sendRequest, returning the RPC result.
 // A custom selection comes entirely from local preferences. Opening the menu
@@ -42,7 +54,7 @@ export async function pickerCatalog(ask, rules, primary, dir = directory(spec)) 
     }
     return dir.build(provider, account, source);
   }
-  return { providers, custom, accountRows };
+  return { source, label:providerLabel(result,source), providers, custom, accountRows };
 }
 
 export async function catalog(ask, rules, primary, dir) {

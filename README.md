@@ -14,7 +14,9 @@
 4. 在本机空白聊天中展开完整模型列表，点击带有供应商名称的模型，等聊天打开后再输入消息。已选项目时沿用当前目录，未选项目时由 Codex 分配独立聊天目录。
 5. 在新版插件中使用本地密钥网关新建聊天后，直接点选另一家托管网关的模型，或拖动滑块调整思考强度。切换会保留聊天 ID、标题、历史和输入框草稿，不会自动发送消息。**下一次发送时，新网关将收到 Codex 组装的当前上下文，可能包含此前的消息、图片和工具输出。请只在可信网关之间切换。**
 
-插件只添加已开启显示且已勾选的模型。要在网关聊天里切回内置账号，在「模型供应商 → ChatGPT → 管理模型」中勾选需要的模型，开启「显示带 ChatGPT 标识的模型」并保存。关闭开关会保留勾选项。显示「仅原生」时，插件不添加带 ChatGPT 标识的选项，Codex 原生菜单保持不变。
+插件只添加已开启显示且已勾选的模型。要在网关聊天里切回内置账号，在「模型供应商 → ChatGPT → 管理模型」中勾选需要的模型，开启「显示带 ChatGPT 标识的模型」并保存。关闭开关会保留勾选项。显示「仅原生」时，插件不添加带 ChatGPT 标识的选项。
+
+从 2.0.3-rc.1 起，输入框底部显示「模型 · 供应商」。菜单按当前聊天绑定的供应商和模型标记选中项，原生列表中的同名模型保留可见。未确认本机路由时，插件不会根据模型名猜测供应商。
 
 空聊天暂时显示为「新聊天」。发送首条消息后，插件在本机从消息预览提取标题，保留手动改名和桌面端已生成的标题。如果打开前切换被打断，插件会重新检查刚创建的聊天，确认它仍为空闲、无消息且未改名后才归档。插件不会永久删除聊天。
 
@@ -60,7 +62,7 @@ This desktop extension adds provider-labelled choices to the existing model menu
 3. In an empty local chat, open the full model list and click the row labelled with the provider. Wait for the chat to open before typing. Codex allocates a separate directory when no project is selected.
 4. Keys are stored in user-only plaintext files under `~/.codex/model-provider-keys/`. Codex reads them with the system command `/bin/cat`. Uninstalling leaves the keys and provider configuration on disk. Desktop markup and host APIs can change across versions.
 
-The plugin adds only checked models from visible providers. Enabling labelled ChatGPT entries is optional and leaves the original Codex menu intact. A new chat takes its title from the first message unless you or Desktop already set one.
+The plugin adds only checked models from visible providers. Enabling labelled ChatGPT entries is optional. Starting with 2.0.3-rc.1, the composer shows the provider beside the model. The picker checks the matching provider and model once, keeping native entries visible. A new chat takes its title from the first message unless you or Desktop already set one.
 
 Chats started with a plugin-managed key use a non-default local connection, `chdm_local_router`. Click another managed gateway model to change it in the same thread. **Your next request can share prior messages, images and tool output with that gateway.** Use only trusted providers. The bundled relay listens on loopback and stores its own local key and per-thread routing metadata under `~/.codex/model-provider-routes/`. Keep the plugin enabled to use these chats. Disabling or uninstalling leaves the local configuration and files in place.
 

@@ -186,6 +186,79 @@ try {
     console.log('PASS native composer fallback, reused label, preserved effort, original model and cleanup');
   }
   {
+    const model='gpt-6.2-sol', base='https://gateway.invalid/v1';
+    const data=['GPT','Backup'].map(id=>({id,name:id,baseUrl:base,settings:{type:'customGateway'}}));
+    const rules=data.map(({id})=>({id,base,visible:true,selected:[model]}));
+    data.push({id:'openai',settings:{type:'openai'}});
+    let provider='GPT';
+    const page=await load({cwd:'~',values:{pickerV1:JSON.stringify({version:1,rules})},
+      ask:async(method,p)=>{
+        if (method==='modelProvider/list') return {data,defaultProviderId:'openai'};
+        if (method==='thread/read') return {thread:{id:p.threadId,model,status:'idle',reasoningEffort:'medium',
+          modelProvider:p.threadId==='official'?'openai':'chdm_local_router'}};
+        if (method==='backend/routing') {
+          if (p.threadId==='unresolved') return {};
+          if (p.action==='select') provider=p.provider;
+          return {provider,model};
+        }
+        throw Error(method);
+      }});
+    const label=page.locator('[data-model-selection-label]');
+    const stock=page.locator('[data-stock]');
+    const checked=page.locator('[role=menu]:not([inert]) [data-model-picker-list] [role=menuitemradio][aria-checked=true]');
+    await page.evaluate(model=>{
+      window.testRouting=true;
+      const row=document.querySelector('[data-stock]');
+      row.setAttribute('aria-checked','true');
+      row.dataset.modelSelected='true';
+      row.innerHTML='<div data-menu-row-content><span data-leading-icon-slot><svg width="12" height="12"></svg></span>'+
+        '<span>GPT-6.2 Sol</span><svg width="12" height="12"></svg></div>';
+      document.querySelector('[data-composer-navigation-target]').innerHTML=
+        '<span data-model-selection-label="'+model+'"><span class="ModelPickerTriggerModelText-test">GPT-6.2 Sol</span></span> <span data-reasoning-effort>中</span>';
+      window.refresh();
+    },model);
+    const chat=id=>page.locator('[data-above-composer-portal]').evaluate((el,id)=>{
+      el.setAttribute('data-above-composer-conversation-id',id);
+    },id);
+    async function verify(name,account=false) {
+      await label.getByText('· '+name,{exact:true}).waitFor();
+      const expected=account ? stock : page.locator(entry).filter({hasText:'· '+name});
+      await expected.and(checked).waitFor();
+      assert.equal(await checked.count(),1);
+      assert.equal(await stock.locator('[data-menu-row-content] > svg').isVisible(),account);
+      assert.ok(await stock.locator('[data-leading-icon-slot] svg').isVisible());
+      assert.equal(await label.textContent(),'GPT-6.2 Sol · '+name);
+      assert.equal(await page.locator('[data-reasoning-effort]').textContent(),'中');
+    }
+    await verify('ChatGPT',true);
+    await chat('relay');
+    await verify('GPT');
+    await page.locator(entry).last().click();
+    await verify('Backup');
+    await stock.evaluate(el=>{el.setAttribute('aria-checked','true');el.replaceWith(el.cloneNode(true));});
+    await verify('Backup');
+    await chat('official');
+    await verify('ChatGPT',true);
+    await chat('unresolved');
+    await stock.locator('[data-menu-row-content] > svg').waitFor({state:'hidden'});
+    assert.equal(await checked.count(),0);
+    assert.equal(await label.textContent(),'GPT-6.2 Sol');
+    await chat('relay');
+    await verify('Backup');
+    await page.locator('[role=menu][data-model-picker-view]:not([inert])').evaluate(el=>el.dataset.state='closed');
+    await page.locator(entry).first().waitFor({state:'detached'});
+    assert.equal(await stock.getAttribute('aria-checked'),'true');
+    assert.equal(await label.textContent(),'GPT-6.2 Sol · Backup');
+    await chat('official');
+    await label.getByText('· ChatGPT',{exact:true}).waitFor();
+    await chat('relay');
+    await label.getByText('· Backup',{exact:true}).waitFor();
+    await page.evaluate(()=>window.__codexhostDesktopExtensionsV1.reconcile([]));
+    assert.equal(await label.textContent(),'GPT-6.2 Sol');
+    await page.close();
+    console.log('PASS one checked provider, same-slug switches, native redraw, new chat, account and cleanup');
+  }
+  {
     const base='https://gateway.invalid/v1';
     const providers=['first','second'].map(id=>({id,name:id,baseUrl:base,settings:{type:'customGateway'}}));
     const models=['glm-5.3-flash','gpt-6.2-sol'];

@@ -1,10 +1,23 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import spec from '../src/catalog.json' with { type: 'json' };
-import { catalog, validateSelection } from '../src/host.mjs';
+import { catalog, providerLabel, validateSelection } from '../src/host.mjs';
 import { base, choices, fixture } from './same-gateway.mjs';
 
 const accountRule = { id:'openai', base:'', visible:true, selected:['shared','second'] };
+
+test('provider labels require a unique supplier and exclude internal routes and URLs',()=>{
+  const gateway={id:'gateway',name:'GPT',settings:{type:'customGateway'}};
+  const result={defaultProviderId:'openai',data:[{id:'openai'},gateway,{...gateway,id:'chdm_local_router'}]};
+  assert.equal(providerLabel(result),'ChatGPT');
+  assert.equal(providerLabel(result,'gateway'),'GPT');
+  assert.equal(providerLabel(result,'chdm_local_router'),undefined);
+  assert.equal(providerLabel(result,'missing'),undefined);
+  gateway.name='https://secret.invalid';
+  assert.ok(!providerLabel(result,'gateway'));
+  result.data.push(gateway);
+  assert.equal(providerLabel(result,'gateway'),undefined);
+});
 
 test('only an explicit account selection fetches the local catalog across pages', async () => {
   const { ask, calls } = fixture();

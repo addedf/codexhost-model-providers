@@ -1,3 +1,9 @@
+[data-model-picker-list] [data-mp-muted]:not([aria-describedby]) [data-menu-row-content] > :is(svg,[class*="_icon_"]):last-child,
+[data-model-picker-list] [data-mp-muted]:not([aria-describedby]) > svg:last-child { display:none }
+[data-composer-navigation-target="reasoning"] [data-model-selection-label]:has(> [data-mp-provider]) {
+  display:inline-flex; align-items:center; min-width:0;
+}
+[data-mp-provider] { white-space:pre; flex:none; color:var(--color-text-secondary,inherit) }
 [data-provider-picker] {
   /* ModelList inherits the page font. Match the menu items inside it instead. */
   font-size:var(--app-menu-item-font-size,var(--text-sm,13px));
