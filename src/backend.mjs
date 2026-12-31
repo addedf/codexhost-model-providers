@@ -1,3 +1,6 @@
+import {createRelay} from './relay.mjs';
+import {modelMetadata} from './model-metadata.mjs';
+import {contextCapabilities} from './context.mjs';
 import { parse } from 'smol-toml';
 import { createHash, randomUUID } from 'node:crypto';
 import { constants } from 'node:fs';
@@ -38,7 +41,7 @@ const validKey = key => typeof key === 'string' && /^[!-~]{1,1900}$/.test(key);
 
 // The parser is bundled. Read only this process's local Codex configuration,
 // never execute any command from the file and never return its raw contents.
-async function providerRecord(root, id, ...references) {
+async function readConfig(root) {
   const file = join(root, 'config.toml');
   const handle = await open(file, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
   let document;
@@ -47,6 +50,10 @@ async function providerRecord(root, id, ...references) {
     if (!st.isFile() || st.size > 4 * 1024 * 1024 || st.uid !== process.getuid()) throw Error('config');
     document = parse(new TextDecoder('utf-8', {fatal:true}).decode(await handle.readFile()));
   } finally { await handle.close(); }
+  return document;
+}
+async function providerRecord(root, id, ...references) {
+  const document=await readConfig(root);
   const encoded = JSON.stringify(document, (_, x) => typeof x === 'bigint' ? String(x) : x);
   const count = path => path ? encoded.split(JSON.stringify(path).slice(1,-1)).length - 1 : 0;
   const refs = references.length ? {
@@ -164,7 +171,15 @@ function extractCatalog(payload, key) {
         || /^(?:codexhost\/|codex\/|chdm-[^/]+\/|sk-|https?:|auto$)/i.test(id)
         || (key && id.includes(key))) continue;
     // A later duplicate can fill missing metadata, never widen an explicit list.
-    if (!catalog.get(id)) catalog.set(id, typeof row === 'string' ? undefined : readCapability(row, id, key));
+    const previous=catalog.get(id);
+    if (typeof row === 'string') {
+      if(!catalog.has(id))catalog.set(id,undefined);
+    } else {
+      const extra=contextCapabilities(row);
+      if(String(extra.contextWindow)===key)delete extra.contextWindow;
+      const profile={...extra,...readCapability(row,id,key),...previous};
+      catalog.set(id,Object.keys(profile).length?{id,...profile}:undefined);
+    }
     if (catalog.size === MAX_MODELS) break;
   }
   const models = [...catalog.keys()];
@@ -176,7 +191,7 @@ function extractCatalog(payload, key) {
 // command, environment variable name or alternate key directory from the UI.
 export function createHandlers({
   fetch = globalThis.fetch, root = resolve(process.env.CODEX_HOME || join(homedir(), '.codex')),
-  provider = providerRecord,
+  provider = providerRecord, readSettings,
 } = {}) {
   const files = localFiles(root);
   const pending = new Map();
@@ -317,9 +332,34 @@ export function createHandlers({
       return failure(signal.aborted ? '查询模型目录超时，请稍后再试。' : '查询失败，请检查 HTTPS 地址、网络和模型目录格式。');
     }
   }
-  return { keyStatus, revealKey, saveKey, finishKey, discover };
+  async function resolveGateway(id) {
+    if (!localId(id)) throw Error('provider');
+    const cfg=await provider(root,id);
+    const endpoint=modelsEndpoint(cfg?.base);
+    if (!endpoint || cfg.shared || cfg.mixed || cfg.blocked || !files.owns(cfg.path,id,endpoint))
+      throw Error('binding');
+    return {base:cfg.base,key:await files.inspect(cfg.path,true)};
+  }
+  async function readCatalog() {
+    const [settings,config]=await Promise.all([readSettings(),readConfig(root)]);
+    const saved=JSON.parse(settings.pickerV1);
+    if(saved?.version!==1||!Array.isArray(saved.rules))throw Error('settings');
+    const data=[];
+    for(const [id,value] of Object.entries(config.model_providers??{})) {
+      if(!localId(id))continue;
+      const baseUrl=value.base_url, endpoint=modelsEndpoint(baseUrl);
+      if(!endpoint || value.auth?.command!=='/bin/cat' || value.auth.args?.length!==1 ||
+          !files.owns(value.auth.args[0],id,endpoint))continue;
+      data.push({id,name:value.name,baseUrl,settings:{type:'customGateway'}});
+    }
+    return modelMetadata(data,saved.rules);
+  }
+  const relay=createRelay({root,resolveGateway,readCatalog,fetch});
+  return { keyStatus, revealKey, saveKey, finishKey, discover, routing:relay.dispatch, restore:relay.restore };
 }
 
 export function activate(ctx) {
-  for (const [name,handler] of Object.entries(createHandlers())) ctx.handle(name, handler);
+  const {restore,...handlers}=createHandlers({readSettings:()=>ctx.readSettings()});
+  void restore();
+  for (const [name,handler] of Object.entries(handlers)) ctx.handle(name, handler);
 }

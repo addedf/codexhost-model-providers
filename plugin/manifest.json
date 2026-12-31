@@ -1,7 +1,7 @@
 {
   "manifestVersion": 2,
   "id": "model-providers",
-  "version": "2.0.1",
+  "version": "2.0.2",
   "name": {
     "en": "Model Providers",
     "zh-CN": "模型供应商"
@@ -11,8 +11,8 @@
     "zh-CN": "管理 HTTPS 网关，在桌面端模型菜单选择供应商，逐个设置思考强度。"
   },
   "details": {
-    "en": "For local Codex chats on macOS. Use Responses-compatible gateways. Review an editable summary before continuing with a different provider in an independent chat. Keys are stored locally in user-only plaintext files. The settings panel is in Chinese.",
-    "zh-CN": "适用于 macOS 上的本机 Codex 聊天。可从兼容 Responses API 的网关获取模型，也可手动添加。跨供应商时可编辑摘要，确认后在独立的新聊天中继续。密钥以明文保存在仅当前用户可读的本地文件中。无需单独安装适配程序。"
+    "en": "For local Codex chats on macOS. Use Responses-compatible gateways. Switch between locally managed gateways in the same conversation using the built-in local relay. The next request can include prior context. Keys are stored locally in user-only plaintext files. The settings panel is in Chinese.",
+    "zh-CN": "适用于 macOS 上的本机 Codex 聊天。可从兼容 Responses API 的网关获取模型，也可手动添加。通过插件内置的本机转发在同一条聊天中切换托管网关。下次发送时，目标供应商会收到当前上下文。密钥以明文保存在仅当前用户可读的本地文件中。无需单独安装适配程序。"
   },
   "categories": [
     "integrations",

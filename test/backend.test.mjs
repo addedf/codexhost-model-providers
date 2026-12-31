@@ -60,11 +60,11 @@ function local(t) {
   return { root, folder, file, configure, calls, restart, install, ...handlers };
 }
 
-test('只注册状态、主动查看、暂存、确认与查询目录五个入口，拒绝无效输入', async t => {
+test('只注册状态、主动查看、暂存、确认、路由与查询目录六个入口，拒绝无效输入', async t => {
   t.mock.method(globalThis, 'fetch', never);
   const handlers = new Map();
   activate({ handle: (name, handler) => handlers.set(name, handler) });
-  assert.deepEqual([...handlers.keys()].sort(), ['discover', 'finishKey', 'keyStatus', 'revealKey', 'saveKey']);
+  assert.deepEqual([...handlers.keys()].sort(), ['discover', 'finishKey', 'keyStatus', 'revealKey', 'routing', 'saveKey']);
   failed(await handlers.get('keyStatus')(null), /提供商/);
   failed(await handlers.get('revealKey')(null), /提供商/);
   failed(await handlers.get('saveKey')(null), /提供商/);
@@ -517,4 +517,58 @@ test('首次添加可从空目录开始，缺少配置时不回读、不替换�
   configure(provider({path}));
   assert.deepEqual(await finishKey({ticket}), {saved:true});
   assert.deepEqual(await keyStatus(identity),localStatus);
+});
+
+test('本机目录按已保存选择提供 CLI 元数据，认证失败、改址和隐藏时不泄漏模型',async t=>{
+  const {root,install,configure,calls}=local(t);
+  await install();
+  const rule={id:providerId,base:baseUrl,visible:true,selected:['deepseek-v4.1-flash','glm-5.3-flash','glm-5.4',
+    'gpt-6.3-astra','gpt-6.2-sol'],available:['unused'],capabilities:[
+      {id:'glm-5.4',levels:['low','high'],imageInput:false,base_instructions:'ignore this'},
+    ]};
+  const {routing}=createHandlers({root,fetch:never,readSettings:async()=>({
+    pickerV1:JSON.stringify({version:1,rules:[rule]}),
+  })});
+  const address=await routing({action:'prepare',provider:providerId,base:baseUrl,model:rule.selected[0]});
+  const headers={authorization:'Bearer '+readFileSync(address.path,'utf8').trim()};
+  const url=address.base+'/models?client_version=0.180.0';
+  const get=async()=> (await fetch(url,{headers})).json();
+  assert.equal((await fetch(url)).status,403);
+  assert.equal((await fetch(url,{headers:{...headers,origin:'https://example.invalid'}})).status,403);
+  assert.equal((await fetch(address.base+'/models/other',{headers})).status,404);
+  const {models}=await get();
+  assert.deepEqual(models.map(m=>m.slug),rule.selected.slice(0,3));
+  assert.equal(models[0].display_name,'DeepSeek V4.1 Flash');
+  for(const m of models) {
+    assert.equal(m.context_window,1_000_000);
+    assert.equal(m.supports_search_tool,true);
+  }
+  assert.deepEqual(models[0].supported_reasoning_levels.map(l=>l.effort),['none','low','high','max']);
+  assert.equal(models[1].default_reasoning_level,'max');
+  assert.deepEqual(models[1].input_modalities,['text','image']);
+  assert.deepEqual(models[2].input_modalities,['text']);
+  for(const secret of [baseUrl,apiKey,providerId,'ignore this'])assert(!JSON.stringify(models).includes(secret));
+  rule.visible=false;
+  assert.deepEqual(await get(),{models:[]});
+  rule.visible=true;
+  rule.selected=['glm-5.4'];
+  assert.deepEqual((await get()).models.map(m=>m.slug),rule.selected);
+  configure(provider({base:otherUrl}));
+  assert.deepEqual(await get(),{models:[]});
+  assert.equal(calls.length,0);
+});
+
+test('网关窗口独立于推理档位，过滤输出上限、无效值和重复记录', async()=>{
+  const {discover}=fixture({fetch:async()=>Response.json({data:[
+    {id:'a',context_length:131072,supports_search_tool:false},
+    {id:'a',context_window:600000,reasoning_levels:['high']},
+    {id:'b',max_tokens:1024,max_output_tokens:1024},
+    {id:'c',contextWindow:-1,max_model_len:'1000000'},
+    {id:'d',context_window:1.2,context_length:2**40},
+    {id:'e',max_context_length:262144},
+  ]})});
+  assert.deepEqual((await discover({baseUrl,apiKey})).capabilities,[
+    {id:'a',levels:['high'],contextWindow:131072,supportsSearchTool:false},
+    {id:'e',contextWindow:262144},
+  ]);
 });

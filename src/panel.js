@@ -1,3 +1,5 @@
+import {routerId} from './inplace.mjs';
+import {contextCapabilities} from './context.mjs';
 import { reasoning } from './reasoning.mjs';
 import { providerNames } from './provider-name.mjs';
 import { effortPicker } from './effort-picker.mjs';
@@ -26,7 +28,7 @@ import panelStyles from './panel.css';
   };
   const clean=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'})[c]);
   const display=id=>id.replace(/^gpt-(\d+(?:\.\d+)?)-([a-z])/i,(_,n,c)=>'GPT-'+n+' '+c.toUpperCase());
-  const isLocal=p=>p.id==='openai'||p.settings?.type==='customGateway';
+  const isLocal=p=>p.id!==routerId && (p.id==='openai'||p.settings?.type==='customGateway');
   const profiles=reasoning();
   const symbols={
     pencil:'<path d="m15 5 4 4M4 20l4.4-1 12-12a2.8 2.8 0 0 0-4-4l-12 12L4 20Z"/>',
@@ -436,9 +438,13 @@ import panelStyles from './panel.css';
       edit.available=distinct([...edit.selected,...received]);
       for(const id of received)edit.capabilities.delete(id);
       for(const row of capabilities){
-        if(!received.includes(row.id)||!Array.isArray(row.levels))continue;
-        const levels=[...profiles.values,'ultra'].filter(x=>row.levels.includes(x));
-        edit.capabilities.set(row.id,{id:row.id,levels,preferred:levels.includes(row.preferred)?row.preferred:undefined});
+        if(!received.includes(row.id))continue;
+        const capability=contextCapabilities(row);
+        if(Array.isArray(row.levels)){
+          capability.levels=[...profiles.values,'ultra'].filter(x=>row.levels.includes(x));
+          if(capability.levels.includes(row.preferred))capability.preferred=row.preferred;
+        }
+        if(Object.keys(capability).length)edit.capabilities.set(row.id,{id:row.id,...capability});
       }
       let reset=0;
       for(const id of edit.choices.keys()){

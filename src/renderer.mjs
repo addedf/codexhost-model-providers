@@ -1,8 +1,13 @@
-import {composerState} from './composer.mjs';
-import {catalog, validateSelection} from './host.mjs';
+import {menuName} from './model-name.mjs';
+import {composerState, committedParents} from './composer.mjs';
+import {pickerCatalog, validateSelection} from './host.mjs';
 import {confirmTransfer} from './transfer.mjs';
+import {inPlace} from './inplace.mjs';
+import {returnRoutes} from './returns.mjs';
 import {readThread, openSelection} from './selection.mjs';
+import {projectlessWorkspace, selectedProject, transferWorkspace} from './projectless.mjs';
 import {reasoning} from './reasoning.mjs';
+import {pendingTitles} from './titles.mjs';
 import styles from './menu.css';
 
 const trigger = '[data-composer-navigation-target="reasoning"]';
@@ -14,6 +19,94 @@ const visible = el => mounted(el) && !el.closest('[inert],[aria-hidden="true"],[
 const activeList = el => visible(el) && el.closest('[data-model-picker-view]')?.dataset.modelPickerView === 'advanced';
 const validId = id => typeof id === 'string' && /^[a-z0-9][a-z0-9_:-]*$/i.test(id);
 const {titles} = reasoning();
+
+const noticeIcon='span[role="img"][aria-label].inline-flex.items-center';
+const customName=/^(?:自定义|自訂|自定義|Custom)$/i;
+
+// Read both IDs from this particular event. The current composer selection
+// is not evidence of either model in an earlier turn.
+function labelNotice(icon,enabled,changed,next) {
+  let message=false, ids;
+  for(const p of committedParents(icon)) {
+    if(p?.message?.props?.id==='localConversation.modelChanged')message=true;
+    if(message && typeof p?.fromModel==='string' && typeof p.toModel==='string') {
+      ids=[p.fromModel,p.toModel];
+      break;
+    }
+  }
+  if(!ids)return;
+  let box=icon;
+  for(let depth=0;depth<6 && box.parentElement;depth++) {
+    box=box.parentElement;
+    if(box.childElementCount>8 || box.querySelectorAll('*').length>32)return;
+    const content=box.textContent.trim();
+    if(!/^(?:模型已从.+更改为.+。|模型已從.+變更為.+。|Model changed from .+ to .+\.)$/.test(content))continue;
+    const walker=document.createTreeWalker(box,NodeFilter.SHOW_TEXT);
+    let before=true;
+    for(let text=walker.nextNode();text;text=walker.nextNode()) {
+      if(/更改为|變更為|\bto\b/.test(text.data))before=false;
+      const id=ids[before?0:1],old=changed.get(text);
+      const original=old?.name===text.data?old.original:text.data;
+      if(!enabled.has(id)||!customName.test(original.trim()))continue;
+      const name=menuName(id);
+      if(text.data!==name)text.data=name;
+      next.set(text,{name,original});
+    }
+    return;
+  }
+}
+
+// Desktop retains the selected ID even when its catalog has no display name.
+// Follow that ID, including when React reuses a "Custom" text node across models.
+function composerLabels(api) {
+  let changed = new Map(), enabled = new Set(), revision = 0;
+  let buttons = [];
+  const observer = new MutationObserver(paint);
+  function paint() {
+    observer.disconnect();
+    const next = new Map();
+    for (const button of buttons) {
+      if (!button.isConnected) continue;
+      observer.observe(button,{childList:true,subtree:true,characterData:true,
+        attributes:true,attributeFilter:['data-model-selection-label']});
+      for (const label of button.querySelectorAll('[data-model-selection-label]')) {
+        const id = label.dataset.modelSelectionLabel;
+        if (!enabled.has(id)) continue;
+        const text = (label.querySelector('.truncate') || label).firstChild;
+        if (text?.nodeType !== Node.TEXT_NODE) continue;
+        const old = changed.get(text);
+        const original = old?.name === text.data ? old.original : text.data;
+        if (!customName.test(original.trim())) continue;
+        const name = menuName(id);
+        if (text.data !== name) text.data = name;
+        next.set(text,{name,original});
+      }
+    }
+    if(buttons.length && enabled.size) {
+      for(const icon of document.querySelectorAll(noticeIcon))labelNotice(icon,enabled,changed,next);
+    }
+    for (const [text,old] of changed) {
+      if (!next.has(text) && text.data === old.name) text.data = old.original;
+    }
+    changed = next;
+  }
+  function sync() {
+    buttons = [...document.querySelectorAll(trigger)].filter(button=>{
+      const root = button.closest(composer);
+      try { return root && window.__codexhostHostRoutingV1?.forComposer?.(root)?.hostId === 'local'; }
+      catch { return false; }
+    });
+    paint();
+  }
+  async function reload() {
+    const request = ++revision;
+    const rules = await preferences(api).catch(()=>[]);
+    if (revision !== request) return;
+    enabled = new Set(rules.flatMap(r=>r?.visible && r.id!=='openai' && Array.isArray(r.selected) ? r.selected : []));
+    sync();
+  }
+  return {sync,reload,dispose(){revision++;buttons=[];paint();}};
+}
 
 function context(root) {
   if (!mounted(root)) return;
@@ -36,7 +129,7 @@ function context(root) {
   if (id !== null && !validId(id)) return;
   const cwd = !id ? state.cwd : null;
   const draftId = id ? null : (state.id || portal?.getAttribute('data-above-composer-conversation-id'));
-  return {root, portal, id, draftId, route, cwd, location:window.location.href};
+  return {root, portal, id, draftId, route, cwd, projectId:id ? null : state.projectId, location:window.location.href};
 }
 
 function hasDraft(root) {
@@ -53,14 +146,85 @@ async function preferences(api) {
   return saved.version === 1 && Array.isArray(saved.rules) ? saved.rules : [];
 }
 
+// The slider steps are indexes into this model's supported efforts, not a global scale.
+function openSlider(level, target, select) {
+  const {efforts, effort} = target;
+  const last = efforts.length - 1;
+  const initial = efforts.indexOf(effort);
+  const rail = document.createElement('div');
+  rail.className = 'mp-slider';
+  const input = document.createElement('input');
+  input.type = 'range';
+  input.min = '0';
+  input.max = String(last);
+  input.step = '1';
+  input.setAttribute('aria-label', level.title);
+  const ticks = efforts.map((_, i) => {
+    const tick = document.createElement('span');
+    tick.style.setProperty('--mp-index', i / last);
+    rail.append(tick);
+    return tick;
+  });
+  function preview(i) {
+    const label = titles[efforts[i]] || efforts[i];
+    level.textContent = label;
+    input.setAttribute('aria-valuetext', label);
+    rail.style.setProperty('--mp-index', i / last);
+    ticks.forEach((tick, j) => tick.classList.toggle('mp-filled', j <= i));
+  }
+  function reset() {
+    input.valueAsNumber = initial;
+    preview(initial);
+  }
+  function close() {
+    rail.remove();
+    level.setAttribute('aria-expanded','false');
+    level.textContent = titles[effort] || effort;
+  }
+  input.addEventListener('pointerdown', e => e.stopPropagation());
+  input.addEventListener('click', e => e.stopPropagation());
+  input.addEventListener('pointercancel', reset);
+  input.addEventListener('keydown', e => {
+    e.stopPropagation();
+    if (e.key === 'Escape') {
+      e.preventDefault();
+      close();
+      level.focus({preventScroll:true});
+    }
+  });
+  // Preview locally on input. Only the final change may open a chat or a transfer.
+  input.addEventListener('input', () => preview(input.valueAsNumber));
+  input.addEventListener('change', async () => {
+    const i = input.valueAsNumber;
+    if (!rail.isConnected || i === initial) return;
+    await select({...target, effort:efforts[i]});
+    if (rail.isConnected) reset();
+  });
+  reset();
+  rail.append(input);
+  level.setAttribute('aria-expanded','true');
+  level.parentElement.after(rail);
+  input.focus({preventScroll:true});
+  rail.scrollIntoView({block:'nearest'});
+  return close;
+}
+
 // Add rows in the existing list. No changes to the host installation,
 // RPC transport, native model cache, or stock keyboard selection handlers.
 export function installMenu(api) {
   const lifetime = new AbortController();
+  let session;
+  try { session = window.sessionStorage; } catch {}
+  const naming = pendingTitles(session);
+  const routes = returnRoutes();
+  const direct = inPlace(api);
+  const labels = composerLabels(api);
+  labels.reload();
+  let manager,detach;
   const css = document.createElement('style');
   css.textContent = styles;
   document.head.append(css);
-  let live = true, last, record, raf, notice, timer, busy = false;
+  let live = true, last, record, raf, notice, timer, switching, busy = false;
   function say(message) {
     if (!live) return;
     clearTimeout(timer);
@@ -77,7 +241,8 @@ export function installMenu(api) {
     try {
       const fresh = context(ctx.root);
       return fresh && fresh.id === ctx.id && fresh.draftId === ctx.draftId && fresh.portal === ctx.portal &&
-        fresh.location === ctx.location && fresh.route.manager === ctx.route.manager && fresh.cwd === ctx.cwd;
+        fresh.location === ctx.location && fresh.route.manager === ctx.route.manager &&
+        fresh.cwd === ctx.cwd && fresh.projectId === ctx.projectId;
     } catch { return false; }
   }
   function rootNow() {
@@ -90,37 +255,83 @@ export function installMenu(api) {
     const target = list.closest('[role=menu]') || list;
     target.dispatchEvent(new KeyboardEvent('keydown',{key:'Escape',code:'Escape',bubbles:true,cancelable:true}));
   }
-  async function choose(item, selected) {
+  async function choose(item, selected, manual=false) {
     if (busy || item !== record) return;
     if (!current(item.ctx)) {invalidate();return say('聊天或项目已变化，请重新选择。');}
     const {ctx, ask, list} = item;
     if (!activeList(list)) return;
-    const leaving = !ctx.id || item.source?.id !== selected.provider;
+    const inline = direct.routed(item.native) && selected.provider!=='openai';
+    // A loaded legacy chat can acknowledge a provider override while still
+    // using the previous key. Never detach or silently migrate it.
+    const leaving = !ctx.id || (!inline && item.source?.id !== selected.provider);
+    if (ctx.id && leaving && !manual)
+      return say('这条聊天的连接已固定。按住 ⌥ 点选模型可预览摘要，在新聊天中继续。');
     if (leaving && hasDraft(ctx.root))
       return say('请先保留输入内容并清空草稿，再切换到新聊天。');
-    if (!ctx.id && !ctx.cwd) return say('请先在本机聊天中选择项目，再切换模型。');
+    if (!ctx.id && !ctx.cwd) return say('暂时无法识别当前聊天，请重新打开模型菜单。');
     busy = true;
+    // Dismiss synchronously. A cold provider can take seconds to create a
+    // thread. Keep the native button in place while the Host does that work.
+    hide(list);
+    switching = ctx.root.querySelector(trigger);
+    const pending = setTimeout(()=>{
+      if (switching && current(ctx))
+        switching.dataset.mpSwitching = menuName(selected.model);
+    }, 90);
     const still = () => current(ctx) && (!leaving || !hasDraft(ctx.root));
-    const verify = async () => validateSelection(ask, await preferences(api), item.source?.id, selected);
+    // Row slugs belong to the directory snapshot that built this menu. The
+    // active provider may already have changed when the user moves the slider.
+    const verify = async () => validateSelection(ask, await preferences(api), item.catalogPrimary, selected);
     try {
       const target = await verify();
       if (!still()) return say('聊天已变化，请重新选择。');
-      hide(list);
-      const open = id => api.navigate.openThread(id);
+      const open = id => {
+        naming.watch(id,ctx.route.manager);
+        return api.navigate.openThread(id);
+      };
+      if (inline) {
+        const updated=await direct.switchModel({thread:item.native,target,current:still,ask});
+        if (record===item && still()) {
+          item.native={...updated,modelProvider:item.native.modelProvider};
+          item.source={id:target.provider,label:target.label,base:target.base};
+          item.apply?.(updated);
+        }
+        return;
+      }
       if (ctx.id && target.provider !== item.source.id) {
+        clearTimeout(pending);
+        switching?.removeAttribute('data-mp-switching');
+        const workspace = await transferWorkspace(ctx.route.manager, ctx.id);
+        if (!still()) return;
         await confirmTransfer({
-          win:window, signal:lifetime.signal, route:ctx.route, threadId:ctx.id, source:item.source, target,
-          checkTarget:()=>verify().then(()=>true,()=>false), stillCurrent:still, openThread:open, onError:say,
+          win:window, signal:lifetime.signal, route:ctx.route, threadId:ctx.id, target, workspace,
+          source:direct.routed(item.native)?{id:item.native.modelProvider,label:item.source.label}:item.source,
+          prepareRoute:()=>direct.newChat(ask,target,still),
+          routes, returnThread:id=>api.navigate.openThread(id),
+          checkTarget:()=>verify().then(()=>true,()=>false), stillCurrent:()=>still()&&!hasDraft(ctx.root), openThread:open, onError:say,
         });
       } else {
-        await openSelection({ask, target, threadId:ctx.id, cwd:ctx.cwd, current:still, open});
-        if (ctx.id) say('当前聊天使用 '+target.displayName);
+        let workspace;
+        if (!ctx.id && ctx.cwd === '~') {
+          try { workspace = await projectlessWorkspace(still); }
+          catch { return say('未能创建独立聊天目录，请检查 Codex 的聊天文件夹设置。'); }
+        }
+        const project = ctx.projectId && await selectedProject(ctx.projectId, still);
+        const route=!ctx.id && await direct.newChat(ask,target,still);
+        const updated = await openSelection({ask, target:route?.target||target, threadId:ctx.id, cwd:ctx.cwd,
+          workspace, ...project, current:still, bind:route?.bind, open});
+        if (ctx.id && record === item && current(ctx)) item.apply?.(updated);
       }
     } catch {
       say('未能确认模型切换。请核对供应商和聊天列表后再发送消息。');
-    } finally { busy = false; invalidate(); }
+    } finally {
+      clearTimeout(pending);
+      switching?.removeAttribute('data-mp-switching');
+      switching = null;
+      busy = false;
+    }
   }
-  function render(item, rows, thread) {
+  function createGroup(item, thread) {
     const group = document.createElement('div');
     group.dataset.providerPicker = '';
     group.setAttribute('role','group');
@@ -129,7 +340,7 @@ export function installMenu(api) {
       const el = document.createElement('button');
       el.type='button'; el.textContent=text; el.title=text;
       el.addEventListener('pointerdown',e=>e.stopPropagation());
-      el.addEventListener('click',e=>{e.preventDefault();e.stopPropagation();onClick();});
+      el.addEventListener('click',e=>{e.preventDefault();e.stopPropagation();onClick(e);});
       el.addEventListener('keydown',e=>{
         if (['Enter',' '].includes(e.key)) e.stopPropagation();
         if (!['ArrowUp','ArrowDown'].includes(e.key)) return;
@@ -140,62 +351,93 @@ export function installMenu(api) {
       parent.append(el);
       return el;
     }
-    for (const target of rows) {
+    let closeSlider;
+    const controls = [];
+    item.apply = updated => {
+      closeSlider?.();
+      closeSlider = undefined;
+      for (const {target, model, level} of controls) {
+        const checked = updated.modelProvider === target.provider && updated.model === target.model;
+        model.setAttribute('aria-checked',String(checked));
+        if (checked && level && target.efforts.includes(updated.reasoningEffort)) {
+          target.effort = updated.reasoningEffort;
+          level.textContent = titles[target.effort] || target.effort;
+        }
+      }
+    };
+    function addRow(target) {
       const line = document.createElement('div');
       line.className='mp-line'; group.append(line);
       const checked = thread?.modelProvider === target.provider && thread?.model === target.model;
       if (checked && target.efforts.includes(thread.reasoningEffort)) target.effort = thread.reasoningEffort;
-      const model = button(line,target.displayName,()=>choose(item,target));
+      const model = button(line,target.displayName,event=>choose(item,target,event.altKey));
       const title = document.createElement('span'), label = document.createElement('span');
-      title.textContent = target.displayName.slice(0, -target.label.length - 3);
+      title.textContent = menuName(target.displayName.slice(0, -target.label.length - 3));
       label.textContent = ' · ' + target.label;
       model.replaceChildren(title,label);
       model.setAttribute('role','menuitemradio');
       model.setAttribute('aria-checked',String(checked));
-      if (!target.effort) continue;
-      const levels = document.createElement('div');
-      levels.className='mp-levels'; levels.hidden=true;
-      const level = button(line,(titles[target.effort]||target.effort)+(target.efforts.length>1?' ›':''),()=>{
-        const opening = levels.hidden;
-        group.querySelectorAll('.mp-levels').forEach(el=>{el.hidden=true;});
-        group.querySelectorAll('[aria-expanded]').forEach(el=>el.setAttribute('aria-expanded','false'));
-        levels.hidden=!opening;
-        level.setAttribute('aria-expanded',String(opening));
+      const control = {target, model};
+      controls.push(control);
+      if (!target.effort) return;
+      const level = button(line,titles[target.effort]||target.effort,()=>{
+        const opening = level.getAttribute('aria-expanded') === 'false';
+        closeSlider?.();
+        closeSlider = opening ? openSlider(level,target,selected=>choose(item,selected)) : null;
       });
       level.className='mp-level';
+      control.level = level;
       level.title = target.displayName+' · 思考强度';
-      if (target.efforts.length<2) {level.disabled=true; continue;}
+      if (target.efforts.length<2) {level.disabled=true; return;}
       level.setAttribute('aria-expanded','false');
-      for (const effort of target.efforts) {
-        const choice=button(levels,titles[effort]||effort,()=>choose(item,{...target,effort}));
-        choice.setAttribute('aria-pressed',String(effort===target.effort));
-      }
-      group.append(levels);
     }
-    if (!group.childElementCount) return;
-    item.group=group;
-    item.list.prepend(group);
-    item.list.scrollTop=0;
+    return rows => {
+      if (record !== item || !activeList(item.list) || !current(item.ctx)) return;
+      rows.forEach(addRow);
+      if (item.group || !group.childElementCount) return;
+      item.group=group;
+      const heading = item.list.querySelector(':scope > [data-menu-section-label]');
+      if (heading) heading.after(group);
+      else item.list.prepend(group);
+      item.list.scrollTop=0;
+    };
   }
   async function populate(item) {
     const {ctx, ask} = item;
-    const rules = await preferences(api);
+    const [rules,thread] = await Promise.all([preferences(api),ctx.id ? readThread(ask,ctx.id) : null]);
     if (!rules.some(r=>r?.visible && r.selected?.length)) return;
-    const thread = ctx.id ? await readThread(ask,ctx.id) : null;
-    const sourceId = thread?.modelProvider;
+    if (manager!==ctx.route.manager) {
+      detach?.();
+      manager=ctx.route.manager;
+      detach=manager.addNotificationCallback?.(['thread/deleted'],e=>{
+        const id=e.params?.threadId;
+        if (!validId(id))return;
+        if(e.method==='thread/deleted')api.backend?.invoke('routing',{action:'forget',threadId:id}).catch(()=>{});
+      });
+    }
+    item.native=thread;
+    const active=await direct.view(thread);
+    const sourceId = active?.modelProvider;
     if (ctx.id && !sourceId) return;
-    const {providers, rows} = await catalog(ask,rules,sourceId);
+    item.catalogPrimary=sourceId;
+    const {providers, custom, accountRows} = await pickerCatalog(ask,rules,sourceId);
     if (record !== item || !activeList(item.list) || !current(ctx)) return;
     item.source = providers.find(p=>p.id===sourceId) || {id:sourceId,label:sourceId};
-    // Keep stock account rows untouched on a fresh draft. When switching back
-    // from a gateway, the account choices need the same explicit confirmation.
-    const accountRule=rules.some(r=>r.id==='openai' && r.visible && r.selected?.length);
-    render(item,rows.filter(row=>row.provider !== 'openai' || accountRule ||
-      (sourceId && sourceId!=='openai')),thread);
+    // The current provider affects routing, not which options the user selected.
+    const append = createGroup(item,active);
+    append(custom);
+    append(await accountRows());
   }
   function refresh() {
     raf=0;
     if (!live) return;
+    labels.sync();
+    if (naming.waiting) {
+      try {
+        const ctx = context(rootNow());
+        if (ctx) naming.bind(ctx.route.manager,ctx.id);
+      } catch {}
+    }
     const lists = [...document.querySelectorAll(picker)].filter(activeList);
     const list = lists.length===1 ? lists[0] : null;
     if (list && list===record?.list && current(record.ctx) && (!record.group || record.group.isConnected)) return;
@@ -216,19 +458,25 @@ export function installMenu(api) {
     if (record && !record.list.isConnected) return schedule();
     if (changes.some(c=>c.type==='attributes' ?
       c.target.matches(trigger+','+picker+',[data-model-picker-view],[data-above-composer-portal],[role=menu]') || c.target.querySelector(picker) :
-      [...c.addedNodes].some(n=>n.nodeType===1 && (n.matches(picker+','+trigger)||n.querySelector(picker+','+trigger))))) schedule();
+      [...c.addedNodes].some(n=>n.nodeType===1 && (n.matches(watched)||n.querySelector(watched))))) schedule();
   });
+  const watched=[picker,trigger,noticeIcon].join(',');
   observer.observe(document.documentElement,{childList:true,subtree:true,attributes:true,
     attributeFilter:['data-state','data-model-picker-view','data-above-composer-conversation-id','aria-expanded','aria-hidden','inert','data-app-shell-active-page']});
   document.addEventListener('pointerdown',remember,true);
   document.addEventListener('focusin',remember,true);
-  window.addEventListener('codexhost:model-directory-changed',invalidate);
-  const unsubscribe=api.storage.subscribe?.(invalidate);
+  function directoryChanged() { labels.reload(); invalidate(); }
+  window.addEventListener('codexhost:model-directory-changed',directoryChanged);
+  const unsubscribe=api.storage.subscribe?.(()=>{routes.clear();directoryChanged();});
+  if (naming.waiting) schedule();
   return ()=>{
     live=false; lifetime.abort(); observer.disconnect(); cancelAnimationFrame(raf); clearTimeout(timer);
     document.removeEventListener('pointerdown',remember,true);
     document.removeEventListener('focusin',remember,true);
-    window.removeEventListener('codexhost:model-directory-changed',invalidate);
+    window.removeEventListener('codexhost:model-directory-changed',directoryChanged);
+    labels.dispose();
+    switching?.removeAttribute('data-mp-switching');
+    naming.dispose(); detach?.();
     unsubscribe?.(); record?.group?.remove(); notice?.remove(); css.remove();
   };
 }

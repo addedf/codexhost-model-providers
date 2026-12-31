@@ -13,30 +13,50 @@ import {
 import { dirname, join, resolve } from 'node:path';
 
 const app = process.env.CODEXHOST_APP || resolve(dirname(process.execPath), '../lib/node_modules/@codexhost/cli-darwin-arm64/app');
-const engine = 'host-chunk-PFSM4JPX.mjs';
-const digest = 'da39d746b7507c47730789dd71db7caf2711336d56f523071a3ceaa4494af0d2';
+const distribution = join(app, 'codexhost-distribution.json');
+const version = existsSync(distribution) && JSON.parse(readFileSync(distribution, 'utf8')).version;
+const host = [
+  {
+    version: '0.66.0', engine: 'host-chunk-PFSM4JPX.mjs', engineExport: 'k',
+    digest: 'da39d746b7507c47730789dd71db7caf2711336d56f523071a3ceaa4494af0d2',
+    rendererDigest: '9a22fe18a0f6cc14f5b0647623f7a28aa8df35f175f9b8cb2f5372f89fc5530b',
+  },
+  {
+    version: '0.68.0', engine: 'host-chunk-N7OOTEHS.mjs', engineExport: 'm',
+    digest: 'c4dba858791468e682cd669b03dce445c2dacd61a9924900a521f31740895e26',
+    rendererDigest: 'e7bfe6ed35fa5770a108ec83078eabee5fdce4a62aad3bb167bda5793bb80380',
+  },
+  {
+    version: '0.69.0', engine: 'host-chunk-DZNAWMCF.mjs', engineExport: 'm',
+    digest: '38306610d40c780f8a3f6539cce6ea7d3d20b413e7df6dc7d43b53ced60cbcab',
+    rendererDigest: 'f1bc38fd65666a0241e7808a7713612814f3ff3efb49f20bad830ca94a619bd0',
+  },
+].find(entry => entry.version === version);
+assert.ok(host, 'Set CODEXHOST_APP to the original CodexHost 0.66.0, 0.68.0 or 0.69.0 app directory.');
+export const rendererDigest = host.rendererDigest;
 const sandbox = '/usr/bin/sandbox-exec';
 const cli = resolve(process.env.CODEX_CLI || '/Applications/ChatGPT.app/Contents/Resources/codex-cli/bin/codex');
 
 function prepare(root) {
-  const source = join(app, engine);
-  assert.ok(existsSync(source) && createHash('sha256').update(readFileSync(source)).digest('hex') === digest, 'Expected the original CodexHost 0.66.0 engine. Set CODEXHOST_APP to its app directory.');
   for (const name of readdirSync(app)) {
     if (name === 'codexhost-distribution.json' || /^host-chunk-[A-Z0-9]+\.mjs$/.test(name))
-      copyFileSync(name === engine ? source : join(app, name), join(root, name));
+      copyFileSync(join(app, name), join(root, name));
   }
+  const engine = join(root, host.engine);
+  assert.ok(existsSync(engine) && createHash('sha256').update(readFileSync(engine)).digest('hex') === host.digest,
+    'Expected the original CodexHost ' + version + ' engine. Set CODEXHOST_APP to its app directory.');
   copyFileSync(new URL('../dist/model-providers.zip', import.meta.url), join(root, 'provider.zip'));
-  writeFileSync(join(root, 'run.mjs'), 'await (' + exercise.toString() + ')();\n');
+  writeFileSync(join(root, 'run.mjs'), 'await (' + exercise.toString() + ')(' + JSON.stringify(host) + ');\n');
 }
 
 // This function runs in a separate sandboxed process with a fresh HOME.
-async function exercise() {
+async function exercise(host) {
   const { default: assert } = await import('node:assert/strict');
   const { readFileSync, statSync, writeFileSync } = await import('node:fs');
   const { join, dirname } = await import('node:path');
   const { createInterface } = await import('node:readline');
   const { PassThrough } = await import('node:stream');
-  const { k: Engine } = await import('./host-chunk-PFSM4JPX.mjs');
+  const { [host.engineExport]: Engine } = await import('./' + host.engine);
   const [stockCodexPath, mode, port] = process.argv.slice(2);
   const report = text => { if (mode !== 'bridge') console.log(text); };
   const input = new PassThrough(), output = new PassThrough(), diagnostics = new PassThrough();
@@ -141,11 +161,11 @@ async function exercise() {
     const invalid = await invoke('discover', { baseUrl: 'http://sample.invalid/v1' });
     assert.equal(invalid.ok, false);
     assert.match(invalid.error, /HTTPS/);
-    report('PASS stock Host 0.66.0 ZIP installation and backend activation');
+    report('PASS stock Host ' + host.version + ' ZIP installation and backend activation');
 
     const binding = { providerId, baseUrl };
     if (port) {
-      // Stock 0.66 isolates its backend from the parent's extra CA list.
+      // The stock Host isolates its backend from the parent's extra CA list.
       // It must refuse this untrusted fixture and never send its credentials.
       const refused = await invoke('discover', {baseUrl, apiKey});
       assert.match(refused.error, /证书/);
@@ -218,6 +238,14 @@ async function exercise() {
       return;
     }
     if (mode === 'bridge') {
+      const {project} = await call('project/create', {
+        name:'Menu test', roots:[{path:cwd}], idempotencyKey:'menu-test',
+      });
+      assert.ok(project.id && project.roots[0].path===cwd);
+      const workspaceRoot = join(process.env.HOME, 'My Chats');
+      const standaloneCwd = join(workspaceRoot, '2026-12-30', 'new-chat');
+      const {mkdirSync} = await import('node:fs');
+      for (const dir of ['work', 'outputs']) mkdirSync(join(standaloneCwd,dir),{recursive:true});
       // Accept only the local menu operations used by the UI test. No generic
       // config, credential, history or turn transport is exposed to the page.
       let activeId;
@@ -239,10 +267,17 @@ async function exercise() {
         }
         if (method === 'thread/start') {
           assert.ok(!activeId, 'Only one test thread is allowed');
-          keys(params, ['modelProvider', 'model', 'config', 'cwd', 'ephemeral', 'historyMode', 'allowProviderModelFallback']);
+          keys(params, ['modelProvider', 'model', 'config', 'cwd', 'projectId', 'runtimeWorkspaceRoots', 'ephemeral', 'historyMode', 'allowProviderModelFallback']);
           if ('allowProviderModelFallback' in params) assert.equal(params.allowProviderModelFallback, false);
           if ('historyMode' in params) assert.equal(params.historyMode, 'paginated');
-          assert.equal(params.cwd, cwd);
+          if (params.cwd === standaloneCwd) {
+            assert.deepEqual(params.runtimeWorkspaceRoots,[workspaceRoot]);
+            assert.ok(!('projectId' in params));
+          } else {
+            assert.equal(params.cwd, cwd);
+            assert.equal(params.projectId, project.id);
+            assert.ok(!('runtimeWorkspaceRoots' in params));
+          }
           assert.equal(params.ephemeral, false);
           assert.equal(params.modelProvider, providerId);
           assert.equal(params.model, model);
@@ -260,7 +295,10 @@ async function exercise() {
         switch (method) {
           case 'thread/read':
             keys(params, ['threadId', 'includeTurns']);
-            assert.equal(params.includeTurns, false);
+            assert.equal(typeof params.includeTurns, 'boolean');
+            break;
+          case 'thread/archive':
+            keys(params, ['threadId']);
             break;
           case 'thread/name/set':
             keys(params, ['threadId', 'name']);
@@ -280,7 +318,8 @@ async function exercise() {
         return call(method, params);
       }
       const write = obj => process.stdout.write(JSON.stringify(obj) + '\n');
-      write({ providerId, model, cwd, base: baseUrl, name: 'Demo', values });
+      write({ providerId, model, cwd, projectId:project.id, base: baseUrl, name: 'Demo', values,
+        paths:{cwd:standaloneCwd,workspaceRoot,outputDirectory:join(standaloneCwd,'outputs')} });
       for await (const line of createInterface({ input: process.stdin })) {
         try {
           const { method, params } = JSON.parse(line);
