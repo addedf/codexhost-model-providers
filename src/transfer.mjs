@@ -1,6 +1,8 @@
+import {prepareNewChat} from './selection.mjs';
+
 // Both functions are serialized into the local desktop renderer. Keep the
 // transfer on the source window's RPC connection, without a second backend.
-export function createHandoff({ask:request, threadId, source, target, current, checkTarget}) {
+export function createHandoff({ask:request, threadId, source, target, current, checkTarget, workspace, prepareRoute}) {
   const {provider, model, effort} = target;
   const changed = '聊天或项目已变化，请重新选择模型。';
   const busy = '请等当前聊天结束运行，再切换供应商。';
@@ -112,31 +114,45 @@ export function createHandoff({ask:request, threadId, source, target, current, c
     if (response?.sourceTurnId!==snapshot.turnId || !summary) fail('未得到可用的摘要。');
     return shorten(summary,3000);
   }
-  async function start(summary) {
+  async function start(summary, onReady) {
     const original=await recheck();
+    if (workspace && (workspace.cwd!==original.cwd || original.projectId!=null)) fail(changed);
+    const route=await prepareRoute?.();
+    check();
+    const provider=route?.target.provider ?? target.provider;
     const config={model_provider:provider, model, review_model:model};
     if (effort) config.model_reasoning_effort=effort;
     const created=await ask('thread/start',{
       modelProvider:provider,model,config,cwd:original.cwd,
       ...(original.projectId?{projectId:original.projectId}:{}),
+      ...(workspace?{runtimeWorkspaceRoots:[workspace.workspaceRoot]}:{}),
       historyMode:'paginated',ephemeral:false,allowProviderModelFallback:false,
     });
-    check();
     const id=created?.thread?.id;
     const matches = t => t?.id===id && !t.forkedFromId && !t.attachedToThreadId && !t.parentThreadId &&
       t.modelProvider===provider && t.cwd===original.cwd &&
       (t.projectId??null)===(original.projectId??null);
+    if (workspace && (created.runtimeWorkspaceRoots?.length!==1 ||
+        created.runtimeWorkspaceRoots[0]!==workspace.workspaceRoot)) fail('新聊天工作区不符。');
     if (!valid(id) || id===threadId || !matches(created.thread) ||
         created.modelProvider!==provider || created.model!==model ||
         (created.thread.model!=null && created.thread.model!==model)) fail('新聊天信息不符。');
-    // Give an empty thread a durable name and settings before first navigation.
-    await ask('thread/name/set',{threadId:id,name:shorten(target.displayName||model,120)});
-    check();
-    await ask('thread/settings/update',{threadId:id,model,effort});
-    check();
-    const {thread}=await ask('thread/read',{threadId:id,includeTurns:false});
-    if (!matches(thread) || thread.model!==model || (effort && thread.reasoningEffort!==effort) ||
-        (thread.status?.type??thread.status)==='active') fail('新聊天设置不符。');
+    const saved=await prepareNewChat(ask,created.thread,async()=>{
+      check();
+      await ask('thread/settings/update',{threadId:id,model,effort});
+      check();
+      const {thread}=await ask('thread/read',{threadId:id,includeTurns:false});
+      if (!matches(thread) || thread.model!==model || (effort && thread.reasoningEffort!==effort) ||
+          (thread.status?.type??thread.status)==='active') fail('新聊天设置不符。');
+      check();
+      if (route) await route.bind(id);
+      check();
+      if (workspace) {
+        await workspace.record(id);
+        check();
+      }
+      return thread;
+    });
     check();
     if (text(summary)) {
       await ask('thread/inject_items',{threadId:id,items:[
@@ -144,12 +160,13 @@ export function createHandoff({ask:request, threadId, source, target, current, c
           text:'以下是上一段聊天的摘要，仅供参考。请以我接下来的消息为准。\n\n'+text(summary)}]},
       ]});
     }
+    onReady?.(original,saved);
     return id;
   }
   return {prepare,summarize,start};
 }
 
-export async function confirmTransfer({win, signal, route, threadId, source, target, stillCurrent, checkTarget, onError, openThread}) {
+export async function confirmTransfer({win, signal, route, threadId, source, target, workspace, stillCurrent, checkTarget, onError, openThread, routes, returnThread, prepareRoute}) {
   const doc=win.document;
   if (signal?.aborted || doc.querySelector('[data-chdm-transfer]')) return false;
   const manager=route?.manager;
@@ -161,8 +178,11 @@ export async function confirmTransfer({win, signal, route, threadId, source, tar
     onError('当前聊天已变化，请重新选择模型。');
     return false;
   }
-  const handoff=createHandoff({threadId,source,target,current,checkTarget,
-    ask:(method,params)=>manager.sendRequest(method,params)});
+  const context={threadId,source,target,workspace,current,checkTarget,prepareRoute,
+    ask:(method,params)=>manager.sendRequest(method,params)};
+  const previous=await routes?.preview(context);
+  if (!current()) return false;
+  const handoff=createHandoff(context);
   const dialog = doc.createElement('dialog');
   dialog.setAttribute('data-chdm-transfer', '');
   dialog.setAttribute('aria-modal', 'true');
@@ -224,7 +244,8 @@ export async function confirmTransfer({win, signal, route, threadId, source, tar
     [data-chdm-transfer] textarea:focus-visible { outline:2px solid #448aff; outline-offset:1px }
     [data-chdm-transfer] [role="alert"] { margin-top:8px; color:var(--muted) }
   `);
-  add(panel,'h2','在新聊天中继续？').id='chdm-transfer-title';
+  const heading=add(panel,'h2','在新聊天中继续？');
+  heading.id='chdm-transfer-title';
   const details=add(panel,'dl');
   for (const [name,value] of [
     ['当前供应商',source.label||source.id],
@@ -234,20 +255,22 @@ export async function confirmTransfer({win, signal, route, threadId, source, tar
     add(details,'dt',name);
     add(details,'dd',value);
   }
-  const line=add(panel,'div');
+  const controls=add(panel,'div');
+  const line=add(controls,'div');
   line.className='summary-row';
   add(line,'label','上下文摘要').htmlFor='chdm-summary';
   const sample=add(line,'button','用原模型总结');
   sample.title='用当前聊天的模型生成摘要，调用一次可能计费。';
   sample.setAttribute('data-chdm-summarize','');
-  const editor=add(panel,'textarea');
+  const editor=add(controls,'textarea');
   editor.id='chdm-summary';
   editor.setAttribute('data-chdm-summary','');
   editor.spellcheck=false;
   editor.maxLength=3000;
   editor.placeholder='正在整理…';
   editor.disabled=sample.disabled=true;
-  add(panel,'p','请先移除敏感信息。发送首条消息时会附上摘要，新聊天随后出现在最近列表。两条聊天可以分别删除。').id='chdm-transfer-notice';
+  const notice=add(panel,'p');
+  notice.id='chdm-transfer-notice';
   const alert=add(panel,'div');
   alert.setAttribute('role','alert');
   const footer=add(panel,'footer');
@@ -259,7 +282,7 @@ export async function confirmTransfer({win, signal, route, threadId, source, tar
   confirm.disabled=true;
   cancel.autofocus=true;
   return new Promise(resolve=>{
-    let writing=false, canSample=false;
+    let writing=false, canSample=false, returning=!!previous;
     function finish(ok,message) {
       if (done) return;
       done=true;
@@ -311,16 +334,29 @@ export async function confirmTransfer({win, signal, route, threadId, source, tar
       if (done||writing||confirm.disabled) return;
       writing=true;
       cancel.disabled=sample.disabled=editor.disabled=confirm.disabled=true;
-      confirm.textContent='正在创建…';
+      confirm.textContent=returning?'正在打开…':'正在创建…';
       dialog.setAttribute('aria-busy','true');
+      if (returning) {
+        try {
+          const id=await previous.select();
+          if (!current()) return finish(false);
+          await returnThread(id);
+          finish(true);
+        } catch {
+          finish(false,'原聊天或供应商已变化，请重新选择模型。');
+        }
+        return;
+      }
       try {
-        const id=await handoff.start(editor.value);
+        let pair;
+        const id=await handoff.start(editor.value,(from,to)=>{pair=[from,to];});
         if (!current()) return finish(false,'新聊天已创建。页面已切换，未自动打开。');
         if (openThread) await openThread(id);
         else win.dispatchEvent(new win.MessageEvent('message',{
           data:{type:'navigate-to-route',path:'/local/'+encodeURIComponent(id)},
           source:win,origin:win.location.origin,
         }));
+        routes?.link(...pair,source,target,workspace);
         finish(true);
       } catch (error) {
         finish(false,explain(error,'未能确认新聊天是否已准备好。请检查聊天列表，原聊天已保留。'));
@@ -335,12 +371,37 @@ export async function confirmTransfer({win, signal, route, threadId, source, tar
       return ['请等当前聊天结束运行，再切换供应商。','聊天或项目已变化，请重新选择模型。','供应商配置已变更，请重新选择模型。'].includes(error?.message)
         ? error.message : fallback;
     }
-    handoff.prepare().then(({summary,canSample:available})=>{
-      if (done) return;
-      canSample=available;
-      editor.placeholder='可以输入摘要，留空则不带入上下文。';
-      editor.value=summary;
-      enable();
-    }).catch(error=>finish(false,explain(error,'无法读取当前聊天的上下文，未创建新聊天。')));
+    function prepareNew() {
+      returning=false;
+      confirm.disabled=true;
+      confirm.textContent='创建并打开';
+      heading.textContent='在新聊天中继续？';
+      controls.hidden=false;
+      notice.textContent='请先移除敏感信息。发送首条消息时会附上摘要，新聊天随后出现在最近列表。两条聊天可以分别删除。';
+      handoff.prepare().then(({summary,canSample:available})=>{
+        if (done) return;
+        canSample=available;
+        editor.placeholder='可以输入摘要，留空则不带入上下文。';
+        editor.value=summary;
+        enable();
+      }).catch(error=>finish(false,explain(error,'无法读取当前聊天的上下文，未创建新聊天。')));
+    }
+    if (!previous) return prepareNew();
+    heading.textContent='返回原聊天？';
+    controls.hidden=true;
+    const dt=add(details,'dt','原聊天');
+    const dd=add(details,'dd',previous.title);
+    notice.textContent='保留各自的聊天记录，不带入当前摘要。';
+    confirm.textContent='返回原聊天';
+    confirm.disabled=false;
+    const fresh=doc.createElement('button');
+    fresh.type='button';
+    fresh.textContent='带摘要新建';
+    fresh.onclick=()=>{
+      if (done || writing) return;
+      fresh.remove(); dt.remove(); dd.remove();
+      prepareNew();
+    };
+    footer.insertBefore(fresh,confirm);
   });
 }

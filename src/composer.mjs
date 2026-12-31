@@ -1,6 +1,6 @@
 // The host's last prewarmed directory is shared across drafts. Only use the
 // active composer's committed execution settings. Never write to React state.
-function* committedParents(element) {
+export function* committedParents(element) {
   const key = Object.keys(element).find(k => k.startsWith('__reactFiber$'));
   if (!key) return;
   const path = [];
@@ -36,9 +36,20 @@ export function composerState(element) {
     if (!modes) continue;
     const cwd = modes.currentLocalExecutionCwd;
     const local = modes.composerMode === 'local' && modes.currentLocalExecutionHostId === 'local';
+    // Desktop uses "~" for a local chat outside a project. It is a marker,
+    // never a path to expand. "/" and missing metadata are not that mode.
+    const standalone = cwd === '~' && modes.isOnThisComputer !== false &&
+      (modes.resolvedCwd == null || modes.resolvedCwd === cwd);
+    // This is the project selected by this composer. A path alone does not
+    // identify a project, and the desktop ID need not be the server ID.
+    const project = props.chrome?.banners?.props?.executorInstructionsContext?.project;
+    const path = typeof cwd === 'string' && /^\/[^/]/.test(cwd) && !cwd.includes('\0');
+    const projectId = local && path && modes.isOnThisComputer !== false &&
+      project?.type === 'local' && typeof project.projectId === 'string' && project.projectId;
     return {
       local, draft, id:props.conversationId ?? null,
-      cwd:local && typeof cwd === 'string' && /^\/[^/]/.test(cwd) && !cwd.includes('\0') ? cwd : null,
+      ...(projectId ? {projectId} : {}),
+      cwd:local && (standalone || path) ? cwd : null,
     };
   }
   return {draft};
