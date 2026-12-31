@@ -96,4 +96,4 @@ python3 -I -B test/loopback.py
 - Chromium 测试使用原版扩展加载器、设置页和模拟的聊天编辑器。已选项目和无项目的菜单点击都连接隔离的真实 Host 和 CLI，测试创建本地项目，核对恢复聊天后的项目 ID 和无项目工作区。桌面项目映射、目录分配、归属登记及导航使用模拟实现。手动摘要迁移使用模拟聊天，检查无项目切换时的目录和登记顺序。示例截图取自模拟数据的设置页。
 - Python 只用于测试，提供两个临时本地网关，校验真实 CLI 的请求目的地、认证、思考强度、重启恢复、原模型总结和两条聊天的独立删除。测试覆盖五个模型的有效上下文窗口、按需工具查找和老聊天重启恢复。手动迁移时还检查首次发送只带入一份摘要。自动化测试没有覆盖日常桌面窗口和真实付费网关。首次使用建议用不含隐私的消息确认网关收到的模型和摘要。
 
-GitHub Actions 在提交时构建并测试，可在主分支手动生成未发布的 Release 草稿。正式版本需核对安装包、图标和 SHA-256，再按 [CodexHost 市场投稿说明](https://github.com/BytePioneer-AI/codexhost-extensions-registry#投稿上架) 操作。
+GitHub Actions 在 Ubuntu 上构建并运行单元测试。macOS 宿主和界面测试需在 Mac 上单独运行。构建完成后，可在主分支手动生成未发布的 Release 草稿。正式版本需核对安装包、图标和 SHA-256，再按 [CodexHost 市场投稿说明](https://github.com/BytePioneer-AI/codexhost-extensions-registry#投稿上架) 操作。
