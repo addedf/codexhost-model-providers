@@ -11,12 +11,14 @@
 1. 在 **CodexHost 设置 → 插件 → 导入插件** 选择 `model-providers.zip`，保持压缩包原样。确认插件已启用。GitHub 的 Source code 是开发源码。
 2. 打开 **设置 → 插件页面 → 模型供应商 → 添加供应商**。输入名称、HTTPS 基础地址和自己的 API 密钥。基础地址通常以 `/v1` 结尾，具体以网关为准。
 3. 点击 **获取模型**，勾选所需模型。也可以手动添加模型 ID。按需设置各模型的思考强度，打开「在模型列表中显示」并保存。
-4. 在本机空白聊天中展开完整模型列表，点击带有供应商名称的模型，等聊天打开后再输入消息。已选项目时沿用当前目录，未选项目时由 Codex 分配独立聊天目录。
+4. 在本机空白聊天中展开完整模型列表，点击带有供应商名称的模型，使用 2.0.2 正式版时，等聊天打开后再输入消息。已选项目时沿用当前目录，未选项目时由 Codex 分配独立聊天目录。
 5. 在新版插件中使用本地密钥网关新建聊天后，直接点选另一家托管网关的模型，或拖动滑块调整思考强度。切换会保留聊天 ID、标题、历史和输入框草稿，不会自动发送消息。**下一次发送时，新网关将收到 Codex 组装的当前上下文，可能包含此前的消息、图片和工具输出。请只在可信网关之间切换。**
 
 插件只添加已开启显示且已勾选的模型。要在网关聊天里切回内置账号，在「模型供应商 → ChatGPT → 管理模型」中勾选需要的模型，开启「显示带 ChatGPT 标识的模型」并保存。关闭开关会保留勾选项。显示「仅原生」时，插件不添加带 ChatGPT 标识的选项。
 
 从 2.0.3-rc.1 起，输入框底部显示「模型 · 供应商」。菜单按当前聊天绑定的供应商和模型标记选中项，原生列表中的同名模型保留可见。未确认本机路由时，插件不会根据模型名猜测供应商。
+
+从 2.0.3-rc.2 起，本机新聊天可以先粘贴图片或输入文字，再选择外接模型。插件通过桌面端的草稿交接功能保留输入内容，选模型时不会自动发送。若桌面版本不支持交接或附件仍未就绪，原输入框会保留草稿。
 
 空聊天暂时显示为「新聊天」。发送首条消息后，插件在本机从消息预览提取标题，保留手动改名和桌面端已生成的标题。如果打开前切换被打断，插件会重新检查刚创建的聊天，确认它仍为空闲、无消息且未改名后才归档。插件不会永久删除聊天。
 
@@ -59,7 +61,7 @@ This desktop extension adds provider-labelled choices to the existing model menu
 
 1. Download **model-providers.zip** from [Releases](https://github.com/addedf/codexhost-model-providers/releases). Import the ZIP in CodexHost Settings → Plugins, then enable it. No extra Python installation, proxy or adapter is required.
 2. Open Model Providers, add a trusted HTTPS Responses API endpoint and your own key, fetch or enter model IDs, select models and save.
-3. In an empty local chat, open the full model list and click the row labelled with the provider. Wait for the chat to open before typing. Codex allocates a separate directory when no project is selected.
+3. In an empty local chat, open the full model list and click the row labelled with the provider. On 2.0.2, wait for the chat to open before typing. Starting with 2.0.3-rc.2, you can paste images or type before selecting a gateway model. Desktop carries over the draft without sending it. Codex allocates a separate directory when no project is selected.
 4. Keys are stored in user-only plaintext files under `~/.codex/model-provider-keys/`. Codex reads them with the system command `/bin/cat`. Uninstalling leaves the keys and provider configuration on disk. Desktop markup and host APIs can change across versions.
 
 The plugin adds only checked models from visible providers. Enabling labelled ChatGPT entries is optional. Starting with 2.0.3-rc.1, the composer shows the provider beside the model. The picker checks the matching provider and model once, keeping native entries visible. A new chat takes its title from the first message unless you or Desktop already set one.

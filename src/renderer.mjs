@@ -1,5 +1,6 @@
 import {menuName} from './model-name.mjs';
 import {composerState, committedParents} from './composer.mjs';
+import {newChatDraft, DraftUnavailable} from './draft.mjs';
 import {pickerCatalog, providerLabel, validateSelection} from './host.mjs';
 import {confirmTransfer} from './transfer.mjs';
 import {inPlace} from './inplace.mjs';
@@ -338,7 +339,8 @@ export function installMenu(api) {
     const leaving = !ctx.id || (!inline && item.source?.id !== selected.provider);
     if (ctx.id && leaving && !manual)
       return say('这条聊天的连接已固定。按住 ⌥ 点选模型可预览摘要，在新聊天中继续。');
-    if (leaving && hasDraft(ctx.root))
+    const carryDraft=!ctx.id && hasDraft(ctx.root);
+    if (ctx.id && leaving && hasDraft(ctx.root))
       return say('请先保留输入内容并清空草稿，再切换到新聊天。');
     if (!ctx.id && !ctx.cwd) return say('暂时无法识别当前聊天，请重新打开模型菜单。');
     busy = true;
@@ -350,7 +352,7 @@ export function installMenu(api) {
       if (switching && current(ctx))
         switching.dataset.mpSwitching = menuName(selected.model);
     }, 90);
-    const still = () => current(ctx) && (!leaving || !hasDraft(ctx.root));
+    const still = () => current(ctx) && (carryDraft || !leaving || !hasDraft(ctx.root));
     // Row slugs belong to the directory snapshot that built this menu. The
     // active provider may already have changed when the user moves the slider.
     const verify = async () => validateSelection(ask, await preferences(api), item.catalogPrimary, selected);
@@ -385,6 +387,7 @@ export function installMenu(api) {
           checkTarget:()=>verify().then(()=>true,()=>false), stillCurrent:()=>still()&&!hasDraft(ctx.root), openThread:open, onError:say,
         });
       } else {
+        const stageDraft=carryDraft ? await newChatDraft(switching,still) : undefined;
         let workspace;
         if (!ctx.id && ctx.cwd === '~') {
           try { workspace = await projectlessWorkspace(still); }
@@ -393,13 +396,15 @@ export function installMenu(api) {
         const project = ctx.projectId && await selectedProject(ctx.projectId, still);
         const route=!ctx.id && await direct.newChat(ask,target,still);
         const updated = await openSelection({ask, target:route?.target||target, threadId:ctx.id, cwd:ctx.cwd,
-          workspace, ...project, current:still, bind:route?.bind, open});
+          workspace, ...project, current:still, bind:route?.bind, stageDraft, open});
         if (ctx.id && current(ctx)) {
           labels.set(ctx,updated.model,target.label);
           if (record === item) item.apply?.(updated);
         }
       }
-    } catch {
+    } catch (error) {
+      if (error instanceof DraftUnavailable)
+        return say('暂时无法带入草稿，内容已留在当前输入框。请稍后重试。');
       say('未能确认模型切换。请核对供应商和聊天列表后再发送消息。');
     } finally {
       clearTimeout(pending);

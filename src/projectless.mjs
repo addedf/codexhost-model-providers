@@ -1,6 +1,6 @@
 // Use the same cached Desktop services as the home composer. Only look up the
 // current window's local entry module after a user selects a model.
-async function desktopServices() {
+export async function desktopModules() {
   const entries = [...document.querySelectorAll('script[type="module"][src]')];
   const entry = entries.findLast(el => /^\/assets\/\d+\.[a-f0-9]{8,32}\.js$/.test(new URL(el.src).pathname));
   if (!entry) return;
@@ -10,7 +10,11 @@ async function desktopServices() {
   const catalog = window.__codexhostLoadedModulesV1;
   if (catalog && !catalog.urls?.includes(url.href)) return;
   const runtime = (await import(url.href)).__webpack_require__;
-  const cache = runtime?.c;
+  return runtime?.c;
+}
+
+async function desktopServices() {
+  const cache = await desktopModules();
   if (!cache) return;
   // Module IDs may change across desktop builds. Read already initialized
   // exports only, without running factories or loading other chunks.

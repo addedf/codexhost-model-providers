@@ -131,6 +131,18 @@ test('a changed, busy or foreign chat cannot be overwritten', async () => {
 const empty = {...ok,preview:'',name:null,turns:[],ephemeral:false,status:{type:'idle'},
   path:'/sessions/fresh.jsonl',createdAt:123,projectId:null};
 
+test('failed draft staging leaves the editor open and rolls back only the verified empty destination',async()=>{
+  const {calls,done,opened}=run(method=>{
+    if(method==='thread/start') return {...ok,thread:empty};
+    if(method==='thread/read') return {thread:{...empty,name:'新聊天'}};
+    return {};
+  },{stageDraft:id=>{assert.equal(id,empty.id);throw Error('draft changed');}});
+  await assert.rejects(done,/draft changed/);
+  assert.deepEqual(opened,[]);
+  assert.deepEqual(calls,['thread/start','thread/name/set','thread/settings/update','thread/read',
+    'thread/read','thread/archive']);
+});
+
 test('an interrupted start only archives a verified empty chat owned by that start', async () => {
   for (const change of [null, {name:'我的聊天'}, {preview:'message'}, {turns:[{id:'a'}]},
     {status:{type:'active'}}, {status:null}, {turns:undefined}, {ephemeral:true}, {id:'other'},

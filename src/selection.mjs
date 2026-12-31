@@ -57,7 +57,7 @@ export async function applySelection(ask, thread, target, current) {
   return updated;
 }
 
-export async function openSelection({ask, target, threadId, cwd, workspace, projectId, recordProject, current, bind, open}) {
+export async function openSelection({ask, target, threadId, cwd, workspace, projectId, recordProject, current, bind, stageDraft, open}) {
   const {provider, model, effort} = target;
   if (!current()) throw Error('context changed');
   if (threadId) {
@@ -101,6 +101,9 @@ export async function openSelection({ask, target, threadId, cwd, workspace, proj
       await record(id);
       if (!current()) throw Error('context changed');
     }
+    // A failed draft handoff must leave the original composer open and
+    // follow the same empty-thread rollback as other interrupted starts.
+    stageDraft?.(id);
     return saved;
   });
   await open(id);

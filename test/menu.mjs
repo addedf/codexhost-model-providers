@@ -105,7 +105,7 @@ async function installWorkspaceService(page, paths) {
           window.assignments.push({...params,beforeOpen:!window.nav.length});
         }},
       };
-      export const __webpack_require__={c:{service:{exports:{appServices}}}};
+      export const __webpack_require__={c:{service:{exports:{appServices}},...window.draftModules}};
     `});
   });
   await page.evaluate(({paths,src})=>{
@@ -465,10 +465,11 @@ try {
     await page.close();
     console.log('PASS menu typography, spacing, full model name and host overrides');
   }
-  for (const scenario of ['interrupted','project','standalone','slider']) await withStockHost(async fixture=>{
+  for (const scenario of ['interrupted','project','standalone','slider','image','mixed']) await withStockHost(async fixture=>{
     const calls=[];
     let createdId;
-    const standalone=scenario!=='project';
+    const draft=scenario==='image'||scenario==='mixed';
+    const standalone=scenario!=='project'&&scenario!=='mixed';
     const values={...fixture.values};
     if(scenario==='slider'){
       const saved=JSON.parse(values.pickerV1);
@@ -477,6 +478,7 @@ try {
     }
     const page=await load({values,cwd:standalone?'~':fixture.cwd,ask:async(method,params)=>{
       calls.push(method);
+      if (draft) assert.doesNotMatch(JSON.stringify(params),/data:image|unsent caption/);
       const result=await fixture.ask(method,params);
       if (scenario==='interrupted' && method==='thread/start') {
         createdId=result.thread.id;
@@ -485,6 +487,38 @@ try {
       return result;
     }});
     try {
+      if (draft) await page.evaluate(mixed=>{
+        const button=document.querySelector('[data-composer-navigation-target]');
+        const active=button.__reactFiber$fixture.alternate.return;
+        const input=active.memoizedProps.input={view:{hasVisibleAttachments:true},status:{hasText:mixed}};
+        const mime='image/png', canvas=document.createElement('canvas');
+        canvas.width=canvas.height=2;
+        const image={id:'paste',src:canvas.toDataURL(mime)};
+        const editor=document.querySelector('[data-codex-composer]');
+        const thumb=document.createElement('img');
+        thumb.dataset.composerAttachment='';
+        thumb.src=image.src;
+        editor.before(thumb);
+        const prompt=mixed?'unsent caption':'';
+        editor.textContent=prompt;
+        const token={id:Symbol(),__scopeBrand:'ComposerScope'};
+        const node={token,value:{kind:'new',entrypoint:'home'}};
+        active.return.memoizedProps={value:new Map([[token.id,node]])};
+        const staged=window.staged=new Map();
+        const drafts={Id:()=>true,Y$:Symbol(),B6(scope,{clientThreadId,conversationId,sourceComposerScope}){
+          if (scope!==sourceComposerScope || clientThreadId!=='local:'+conversationId || window.nav.length)
+            throw Error('wrong target');
+          staged.set(conversationId,{draft:{prompt},viewState:{composerMode:'local',imageAttachments:[image]}});
+        }};
+        window.draftModules={
+          acXn:{exports:{P:token}},XXLg:{exports:drafts},warl:{exports:{$:id=>'local:'+id}},
+          Tipu:{exports:{G:(token,chain,node)=>({node,value:node.value,get:(_,id)=>staged.get(id)})}},
+        };
+        if (mixed) {
+          input.status.hasPendingAttachmentContent=true;
+          window.finishPaste=()=>input.status.hasPendingAttachmentContent=false;
+        }
+      },scenario==='mixed');
       const loads=await installWorkspaceService(page,{...fixture.paths,projectId:fixture.projectId});
       if(!standalone)await page.evaluate(()=>{
         const button=document.querySelector('[data-composer-navigation-target]');
@@ -505,6 +539,7 @@ try {
       } else {
         assert.ok(await page.locator('.mp-level').isDisabled(), 'pinned effort cannot be adjusted');
         await button.click();
+        if (scenario==='mixed') await page.evaluate(()=>window.finishPaste());
       }
       if (scenario==='interrupted') {
         await page.locator('[data-provider-notice]').waitFor();
@@ -522,6 +557,15 @@ try {
       }
       await page.waitForFunction(()=>window.nav.length===1);
       const id=await page.evaluate(()=>window.nav[0]);
+      if (draft) {
+        assert.deepEqual(await page.evaluate(id=>{
+          const value=window.staged.get(id);
+          return [window.staged.size,value.draft.prompt,value.viewState.imageAttachments[0].src===
+            document.querySelector('[data-composer-attachment]').src];
+        },id),[1,scenario==='mixed'?'unsent caption':'',true]);
+        assert.ok(!calls.includes('thread/inject_items'));
+        assert.deepEqual((await fixture.ask('thread/read',{threadId:id,includeTurns:true})).thread.turns,[]);
+      }
       const resumed=await fixture.ask('thread/resume',{threadId:id,excludeTurns:true});
       assert.equal(resumed.thread.name,'新聊天');
       assert.equal(resumed.thread.modelProvider,fixture.providerId);
